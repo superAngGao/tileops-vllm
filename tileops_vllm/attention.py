@@ -69,13 +69,25 @@ class TileAttention(FlashAttentionImpl):
         n = m.num_actual_tokens
         # Only gather the pages addressable in this batch, never the full KV pool.
         table = m.block_table
-        width = table.shape[1]
-        ids = table.flatten().clamp(0, kv_cache.shape[0] - 1)
-        pages = kv_cache.index_select(0, ids).transpose(1, 2)
+        if getattr(reader(self.scale), "supports_interleaved_kv", False) and kv_cache.stride() == (
+            kv_cache.size(2) * 2048,
+            512,
+            2048,
+            1,
+        ):
+            # Preserve physical page IDs. The table may contain stale IDs after seq_lens.
+            pages, local = kv_cache.transpose(1, 2), table
+        else:
+            width = table.shape[1]
+            ids = table.flatten().clamp(0, kv_cache.shape[0] - 1)
+            pages = kv_cache.index_select(0, ids).transpose(1, 2)
+            local = torch.arange(ids.numel(), device=query.device, dtype=torch.int32).view(
+                -1, width
+            )
         k, v = pages.chunk(2, dim=-1)
-        local = torch.arange(ids.numel(), device=query.device, dtype=torch.int32).view(-1, width)
         if runtime.probing:
             runtime.mark("gqa", n)
+            runtime.mark("physical" if local is table else "gathered", n)
         y = reader(self.scale)(query[:n].contiguous(), k, v, local, m.seq_lens, m.query_start_loc)
         if runtime.checking:
             runtime.compare(

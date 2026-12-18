@@ -1,0 +1,49 @@
+Qwen3_5ForConditionalGeneration()(
+  (visual): StageMissingLayer(stage_name='vision_tower')
+  (language_model): Qwen3_5ForCausalLM()(
+    (model): Qwen3_5Model()(
+      (embed_tokens): VocabParallelEmbedding(num_embeddings=248320, num_embeddings_per_partition=248320, embedding_dim=5120, org_vocab_size=248320, num_embeddings_padded=248320, tp_size=1)
+      (layers): ModuleList()(
+        (0-2, 4-6, 8-10, 12-14, 16-18, 20-22, 24-26, 28-30, 32-34, 36-38, 40-42, 44-46, 48-50, 52-54, 56-58, 60-62): 48 x Qwen3_5DecoderLayer()(
+          (linear_attn): QwenGatedDeltaNetAttention()(
+            (conv1d): ColumnParallelLinear(in_features=4, output_features=10240, bias=False, tp_size=1, gather_output=False)
+            (in_proj_qkvz): MergedColumnParallelLinear(in_features=5120, output_features=16384, bias=False, tp_size=1, gather_output=False)
+            (in_proj_ba): MergedColumnParallelLinear(in_features=5120, output_features=96, bias=False, tp_size=1, gather_output=False)
+            (norm): RMSNormGated()
+            (out_proj): RowParallelLinear(in_features=6144, output_features=5120, bias=False, tp_size=1, reduce_results=True)
+            (chunk_gated_delta_rule): ChunkGatedDeltaRule()
+          )
+          (mlp): Qwen3MoeMLP()(
+            (gate_up_proj): MergedColumnParallelLinear(in_features=5120, output_features=34816, bias=False, tp_size=1, gather_output=False)
+            (down_proj): RowParallelLinear(in_features=17408, output_features=5120, bias=False, tp_size=1, reduce_results=True)
+            (act_fn): SiluAndMul()
+          )
+          (input_layernorm): Qwen3_5RMSNorm()
+          (post_attention_layernorm): Qwen3_5RMSNorm()
+        )
+        (3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63): 16 x Qwen3_5DecoderLayer()(
+          (self_attn): Qwen3NextAttention()(
+            (qkv_proj): QKVParallelLinear(in_features=5120, output_features=14336, bias=False, tp_size=1, gather_output=False)
+            (o_proj): RowParallelLinear(in_features=6144, output_features=5120, bias=False, tp_size=1, reduce_results=True)
+            (rotary_emb): MRotaryEmbedding()(
+              (apply_rotary_emb): ApplyRotaryEmb(is_neox_style=True, enable_fp32_compute=False)
+            )
+            (attn): Attention(head_size=256, num_heads=24, num_kv_heads=4, scale=0.0625, backend=FlashAttentionImpl)
+            (q_norm): GemmaRMSNorm()
+            (k_norm): GemmaRMSNorm()
+          )
+          (mlp): Qwen3MoeMLP()(
+            (gate_up_proj): MergedColumnParallelLinear(in_features=5120, output_features=34816, bias=False, tp_size=1, gather_output=False)
+            (down_proj): RowParallelLinear(in_features=17408, output_features=5120, bias=False, tp_size=1, reduce_results=True)
+            (act_fn): SiluAndMul()
+          )
+          (input_layernorm): Qwen3_5RMSNorm()
+          (post_attention_layernorm): Qwen3_5RMSNorm()
+        )
+      )
+      (norm): Qwen3_5RMSNorm()
+    )
+    (lm_head): ParallelLMHead(num_embeddings=248320, num_embeddings_per_partition=248320, embedding_dim=5120, org_vocab_size=248320, num_embeddings_padded=248320, tp_size=1)
+    (logits_processor): LogitsProcessor(vocab_size=248320, org_vocab_size=248320, scale=1.0, logits_as_input=False)
+  )
+)

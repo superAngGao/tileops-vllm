@@ -6,6 +6,8 @@ No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` swi
 
 [H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
 
+[Operator map and proposed changes](ops/README.md) · [Patched H200 experiment](CONTRACTS.md) · [TileOPs patch](patches/tileops.patch)
+
 ## Scope
 
 The tested target uses the `qwen3_5_text` config, hidden size 5120, BF16 weights, TP1,
@@ -15,20 +17,24 @@ Use a dedicated process for the experiment. Production serving, speculative deco
 training, prefix caching, distributed execution, long contexts and torch.compile
 have not been validated.
 
-| Group | vLLM hook | Scope |
-| --- | --- | --- |
-| `gemm` | MergedColumnParallelLinear and RowParallelLinear OOT | Gate/up and down BF16 GEMMs |
-| `proj` | MergedColumnParallelLinear, QKVParallelLinear and RowParallelLinear OOT | GDN QKVZ, GQA QKV and attention output projections |
-| `gdn` | ChunkGatedDeltaRule OOT | Packed Triton-path prefill, including FP32 final state. Gate values are cast to BF16 |
-| `decode` | QwenGatedDeltaNetAttention OOT | Non-speculative packed recurrence after vLLM convolution, with FP32 state gather/scatter |
-| `gqa` | CUSTOM backend extending FlashAttention | Paged causal attention read, with original cache writes and metadata |
+| Group | vLLM hook | Scope | Checklist IDs |
+| --- | --- | --- | --- |
+| `gemm` | MergedColumnParallelLinear and RowParallelLinear OOT | Gate/up and down BF16 GEMMs | L01, L02 |
+| `proj` | MergedColumnParallelLinear, QKVParallelLinear and RowParallelLinear OOT | GDN QKVZ, GQA QKV and both output projections | L03, L04, L05, L06 |
+| `gdn` | ChunkGatedDeltaRule OOT | Packed prefill. The patch accepts FP32 gates | C26 |
+| `decode` | QwenGatedDeltaNetAttention OOT | Packed non-speculative recurrence. The patch updates padded state in place | D01 |
+| `gqa` | CUSTOM backend extending FlashAttention | The patch reads interleaved pages with physical IDs | A01 |
+| `silu` | SiluAndMul OOT | Opt-in SwiGLU probe | C02 |
+| `norm` | GemmaRMSNorm OOT | Opt-in zero-centered RMSNorm probe | C11 |
 
 The linear adapters wrap the unquantized method on individual layers and leave the
 native weight loader in place. Unsupported calls take the saved implementation. We
 never retry an operation after mutating the convolution or recurrent cache. Kernel
-errors surface to the caller. Paged GQA currently gathers referenced pages and
+errors surface to the caller. Without the optional TileOPs patch, paged GQA gathers referenced pages and
 materializes contiguous K/V. Decode copies recurrent state for each active slot.
-Both are measurable costs. The attention adapter requires the CUSTOM slot to be free.
+Both are measurable costs. The patched checkout is detected by capability flags.
+Without it, the original prefill path rounds FP32 gates to BF16.
+Use the new pointwise groups only via `select` before model construction. The attention adapter requires the CUSTOM slot to be free.
 
 ## Environment and installation
 

@@ -1,0 +1,836 @@
+[
+  {
+    "id": "C02",
+    "group": "silu",
+    "scope": "模型 MLP",
+    "hook": "SiluAndMul",
+    "config": "silu_and_mul",
+    "tileops": "SiLUAndMulFwdOp",
+    "function": "直接复用分半 SwiGLU",
+    "parameters": "无新增。x 为 [M,34816]，scale 保持默认",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L115",
+    "check": "对比单行与批量输出，检查子类是否破坏量化融合。0.34 已有生成对照。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_fused_gated.yaml#L4"
+    ]
+  },
+  {
+    "id": "C03",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "GeluAndMul",
+    "config": "gelu_and_mul",
+    "tileops": "GELUAndMulFwdOp",
+    "function": "复用门控 GELU",
+    "parameters": "传 approximate 并保留末维分半",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L410",
+    "check": "分别测试两种近似、负值和尾维边界，检查输出形状。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_fused_gated.yaml#L38"
+    ]
+  },
+  {
+    "id": "C04",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "GELU",
+    "config": "gelu",
+    "tileops": "GELUFwdOp",
+    "function": "精确 GELU",
+    "parameters": "固定 approximate=none",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L350",
+    "check": "对照原生 BF16 查表路径及 FP16，检查极值和零附近误差。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_unary_activation.yaml#L26"
+    ]
+  },
+  {
+    "id": "C05",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "GELUTanh",
+    "config": "gelu_tanh",
+    "tileops": "GELUFwdOp",
+    "function": "近似 GELU",
+    "parameters": "固定 approximate=tanh",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L380",
+    "check": "对比 CUDA 与 native 两条路径，确认实际模型构造了该类。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_unary_activation.yaml#L26"
+    ]
+  },
+  {
+    "id": "C06",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "RMSNorm",
+    "config": "rms_norm",
+    "tileops": "RMSNormFwdOp + FusedAddRMSNormFwdOp",
+    "function": "区分单输出和残差双输出",
+    "parameters": "映射 eps、weight、residual，特殊 variance_size 回退",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/layernorm.py#L38",
+    "check": "检查 eps、可选权重和 FP32 累积。残差另测双输出、别名与原地更新。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L1",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L164"
+    ]
+  },
+  {
+    "id": "C07",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "SiluAndMulWithClamp",
+    "config": "silu_and_mul_with_clamp",
+    "tileops": "SiLUAndMulFwdOp",
+    "function": "激活前分别截断两半",
+    "parameters": "映射 swiglu_limit，限制 alpha=1、beta=0",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L207",
+    "check": "测上下界两侧、零阈值及非默认 alpha/beta 的原生回退。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_fused_gated.yaml#L4"
+    ]
+  },
+  {
+    "id": "C08",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "NewGELU",
+    "config": "gelu_new",
+    "tileops": "GELUFwdOp",
+    "function": "对齐三次项与舍入",
+    "parameters": "先用 tanh 并比较误差，必要时新增近似模式",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L555",
+    "check": "比较大幅值、零附近和 BF16 误差。达不到容差时保留原生。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_unary_activation.yaml#L26"
+    ]
+  },
+  {
+    "id": "C09",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "FastGELU",
+    "config": "gelu_fast",
+    "tileops": "GELUFwdOp",
+    "function": "对齐 fast 近似顺序",
+    "parameters": "先用 tanh，必要时新增 fast 模式",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L588",
+    "check": "与 FastGELU 自身的 CUDA 结果对照，不能沿用 GELUTanh 的测试。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_unary_activation.yaml#L26"
+    ]
+  },
+  {
+    "id": "C10",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "LayerNorm",
+    "config": "layer_norm",
+    "tileops": "LayerNormFwdOp",
+    "function": "可选仿射参数与精度提升",
+    "parameters": "传 normalized_shape、eps、weight、bias",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/layernorm.py#L220",
+    "check": "测无仿射参数、有偏置、不同精度和多维归一化。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L62"
+    ]
+  },
+  {
+    "id": "C11",
+    "group": "norm",
+    "scope": "模型主干及 QK",
+    "hook": "GemmaRMSNorm",
+    "config": "gemma_rms_norm",
+    "tileops": "RMSNormFwdOp + FusedAddRMSNormFwdOp",
+    "function": "QK 及主干均按 1+weight，主干保留 residual 双输出",
+    "parameters": "zero_centered=True，映射 variance_epsilon→eps，区分 256 与 5120",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/layernorm.py#L144",
+    "check": "检查 FP32 加一、残差舍入和输出次序。Qwen 专用 nn.Module 另计。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L1",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L164"
+    ]
+  },
+  {
+    "id": "C12",
+    "group": "",
+    "scope": "模型有模块，融合路径可绕过",
+    "hook": "RMSNormGated",
+    "config": "rms_norm_gated",
+    "tileops": "RMSNormGatedFwdOp",
+    "function": "先确认融合路径是否绕过 self.norm",
+    "parameters": "映射 z、eps、group_size、norm_before_gate，swish→silu",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/layernorm.py#L296",
+    "check": "测分组、门控顺序和不同 z 精度。模型内融合路径可能绕过此类。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L436"
+    ]
+  },
+  {
+    "id": "C13",
+    "group": "",
+    "scope": "派生类 MRotaryEmbedding",
+    "hook": "RotaryEmbeddingBase",
+    "config": "rotary_embedding",
+    "tileops": "RoPEFwdOp + RoPELlama31FwdOp + YaRNFwdOp",
+    "function": "覆盖具体派生类的多轴位置编码",
+    "parameters": "需 positions、mrope_section、rotary_dim、布局与 cache，基类键不足",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/rotary_embedding/base.py#L16",
+    "check": "核对 cache、部分旋转、可选 K、位置索引、原地返回。不同缩放与多模态不混用。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/rope.yaml#L1",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/rope.yaml#L55",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/rope.yaml#L99"
+    ]
+  },
+  {
+    "id": "C14",
+    "group": "",
+    "scope": "子模块，未证实执行",
+    "hook": "ApplyRotaryEmb",
+    "config": "apply_rotary_emb",
+    "tileops": "RoPECosSinFwdOp",
+    "function": "应用外部三角表，确认实际调用",
+    "parameters": "映射 cos、sin，interleaved 取反，保留 FP32 开关",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/rotary_embedding/common.py#L112",
+    "check": "比较三维与四维张量、非连续布局、部分旋转和输出别名。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/rope.yaml#L201"
+    ]
+  },
+  {
+    "id": "C15",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "GroupedTopk",
+    "config": "grouped_topk",
+    "tileops": "FusedTopKFwdOp",
+    "function": "对齐分组筛选和重归一",
+    "parameters": "映射 topk、组数、分组保留数、bias、scoring、scale",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/fused_moe/router/grouped_topk_router.py#L182",
+    "check": "检查并列分数、选中集合、权重、ID 类型和顺序。其他路由先回退。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/moe.yaml#L188"
+    ]
+  },
+  {
+    "id": "C16",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "Conv2dLayer",
+    "config": "conv2d",
+    "tileops": "Conv2dFwdOp",
+    "function": "NCHW 卷积",
+    "parameters": "沿用 weight、bias、stride、padding、dilation、groups",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/conv.py#L108",
+    "check": "对照 cuDNN 及小批视觉输入，核对布局与非方形卷积核。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/convolution.yaml#L51"
+    ]
+  },
+  {
+    "id": "C17",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "Conv3dLayer",
+    "config": "conv3d",
+    "tileops": "Conv3dFwdOp",
+    "function": "NCDHW 卷积",
+    "parameters": "沿用五维权重，映射三轴卷积参数",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/conv.py#L158",
+    "check": "对照视频 patch 投影，测时间维尾块和原生路径延迟。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/convolution.yaml#L117"
+    ]
+  },
+  {
+    "id": "C18",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "MHCPostOp",
+    "config": "mhc_post",
+    "tileops": "HyperConnectionPostFwdOp",
+    "function": "保留混合及残差顺序",
+    "parameters": "传 x、residual、post_layer_mix、comb_res_mix",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mhc.py#L584",
+    "check": "对照通道数、混合矩阵方向、累积精度和输出形状。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/sequence_modeling.yaml#L43"
+    ]
+  },
+  {
+    "id": "C19",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "HCHeadOp",
+    "config": "hc_head",
+    "tileops": "HyperConnectionHeadFwdOp",
+    "function": "保持 head 展平语义",
+    "parameters": "映射 hc_fn、hc_scale、hc_base、两种 eps",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mhc.py#L669",
+    "check": "与原生 CUDA 输出逐项比对，覆盖不同 token 数及残差流数。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/sequence_modeling.yaml#L113"
+    ]
+  },
+  {
+    "id": "C20",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "MHCPreOp",
+    "config": "mhc_pre",
+    "tileops": "HyperConnectionPreFwdOp",
+    "function": "无归一权重时复用",
+    "parameters": "传迭代数、eps，核对 n_splits",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mhc.py#L108",
+    "check": "核对 post_mix、comb_mix、layer_input 三项及归一化分支回退。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/sequence_modeling.yaml#L1"
+    ]
+  },
+  {
+    "id": "C21",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "MHCFusedPostPreOp",
+    "config": "mhc_fused_post_pre",
+    "tileops": "HyperConnectionPostPreFwdOp",
+    "function": "融合 post 与 pre",
+    "parameters": "核对 norm_weight、norm_eps、tile_n、n_splits",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mhc.py#L789",
+    "check": "比较四个返回值、残差精度、跨层累积误差和分块边界。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/sequence_modeling.yaml#L69"
+    ]
+  },
+  {
+    "id": "C22",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "FusedRMSNormGated",
+    "config": "fused_rms_norm_gated",
+    "tileops": "RMSNormGatedFwdOp",
+    "function": "限制无残差 KDA 路径",
+    "parameters": "限制 prenorm=False，核对 gate 与权重",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/kda.py#L456",
+    "check": "检查 g 到 z 的映射，带残差、FP32 residual 和双返回值路径回退。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L436"
+    ]
+  },
+  {
+    "id": "C23",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "Mixer2RMSNormGated",
+    "config": "mixer2_gated_rms_norm",
+    "tileops": "RMSNormGatedFwdOp",
+    "function": "保留跨卡归约",
+    "parameters": "限 TP1，先 SiLU 门再 norm",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/mamba_mixer2.py#L96",
+    "check": "测分组和 FP32 门控中间值，关闭归一化与跨卡路径走原生。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L436"
+    ]
+  },
+  {
+    "id": "C24",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "NemotronLayerNorm1P",
+    "config": "nemotron_layer_norm",
+    "tileops": "LayerNormFwdOp + FusedAddLayerNormFwdOp",
+    "function": "保留加一权重与 autocast",
+    "parameters": "传 weight+1、eps，核对 residual 返回",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/models/nemotron.py#L81",
+    "check": "检查残差加法精度、参数加一及每次临时分配的代价。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L62",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L138"
+    ]
+  },
+  {
+    "id": "C25",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "QuantFP8",
+    "config": "quant_fp8",
+    "tileops": "FP8QuantPerTokenGroupFwdOp",
+    "function": "支持动态分组量化",
+    "parameters": "映射 group_size、scale 与打包布局",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/quantization/input_quant_fp8.py#L29",
+    "check": "核对 FP8 格式、scale 布局、上界、尾块、UE8M0 与下游 GEMM。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/quantization.yaml#L5"
+    ]
+  },
+  {
+    "id": "C26",
+    "group": "gdn",
+    "scope": "模型 GDN prefill",
+    "hook": "ChunkGatedDeltaRule",
+    "config": "chunk_gated_delta_rule",
+    "tileops": "GDNFwdOp",
+    "function": "打包预填充保留 FP32 门及 FP32 末状态",
+    "parameters": "g 和 beta 同为 FP32，cu_seqlens→int64，state_v_first=True，无新增必填参数",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L483",
+    "check": "逐块比较输出及最终状态，接续 decode。直接调用函数的路径不计命中。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/linear_attention.yaml#L62"
+    ]
+  },
+  {
+    "id": "C27",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "MMEncoderAttention",
+    "config": "mm_encoder_attn",
+    "tileops": "GQADenseFwdOp + GQAVarlenFwdOp",
+    "function": "非因果编码器，分普通和变长",
+    "parameters": "传 QKV、scale、offsets，禁用 causal",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/attention/mm_encoder_attention.py#L243",
+    "check": "验证每个样本的边界和输出重排。遮罩或后端特有路径回退。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention.yaml#L9",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention.yaml#L131"
+    ]
+  },
+  {
+    "id": "C28",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "UnquantizedFusedMoEMethod",
+    "config": "unquantized_fused_moe",
+    "tileops": "FusedMoEExpertsFwdOp + FusedMoEFwdOp",
+    "function": "区分内置路由与已路由输入",
+    "parameters": "需对齐专家权重布局、topk_ids、topk_weights，限 TP1 无 EP",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/fused_moe/unquantized_fused_moe_method.py#L46",
+    "check": "核对 apply、单体执行、权重重排、共享专家、激活函数及原地语义。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/moe.yaml#L40",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/moe.yaml#L268"
+    ]
+  },
+  {
+    "id": "C29",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "MulAndSilu",
+    "config": "mul_and_silu",
+    "tileops": "SiLUAndMulFwdOp",
+    "function": "右侧门控",
+    "parameters": "建议增加 gate_side 或交换两半",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L267",
+    "check": "用非对称输入防止误交换，评估重排开销是否抵消收益。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_fused_gated.yaml#L4"
+    ]
+  },
+  {
+    "id": "C30",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "ReLUSquaredActivation",
+    "config": "relu2",
+    "tileops": "ReLUFwdOp + MulFwdOp",
+    "function": "融合 ReLU 平方",
+    "parameters": "建议增加 square 模式避免中间张量",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L653",
+    "check": "对照原生单 kernel，测中间写回、溢出与小批延迟。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_unary_activation.yaml#L3",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_binary.yaml#L119"
+    ]
+  },
+  {
+    "id": "C31",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "QuickGELU",
+    "config": "quick_gelu",
+    "tileops": "SigmoidFwdOp + MulFwdOp",
+    "function": "缩放 sigmoid 后自乘",
+    "parameters": "需 scale=1.702",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L620",
+    "check": "不能用普通 GELU 代替。核对常量精度并评估额外 launch。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_unary_math.yaml#L334",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_binary.yaml#L119"
+    ]
+  },
+  {
+    "id": "C32",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "FatreluAndMul",
+    "config": "fatrelu_and_mul",
+    "tileops": "WhereFwdOp + MulFwdOp",
+    "function": "阈值掩码后相乘",
+    "parameters": "需 threshold",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L73",
+    "check": "核对等于阈值、阈值为负、零与非连续输入。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_multi_input.yaml#L3",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/elementwise_binary.yaml#L119"
+    ]
+  },
+  {
+    "id": "C33",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "_DecodeConcatQuantFP8",
+    "config": "mla_decode_concat_quant_fp8",
+    "tileops": "ConcatFwdOp + FP8QuantPerTokenGroupFwdOp",
+    "function": "拼接重排再量化",
+    "parameters": "需两段输入、group_size、scale 布局",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/attention/mla_attention.py#L1957",
+    "check": "核对视图、scale 轴和 FP8 输出，与编译融合后的原生路径计时。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/indexing.yaml#L76",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/quantization.yaml#L5"
+    ]
+  },
+  {
+    "id": "C34",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "MiniMaxText01RMSNormTP",
+    "config": "minimax_text01_rmsnorm_tp",
+    "tileops": "RMSNormFwdOp",
+    "function": "保留 TP 归约与多返回值",
+    "parameters": "分别处理 qk、qkv 的切分维度与通信",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/minimax_rms_norm/rms_norm_tp.py#L282",
+    "check": "验证跨卡统计量与切分次序。只覆盖 forward_cuda 无效。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L1"
+    ]
+  },
+  {
+    "id": "C35",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "HpcRopeNorm",
+    "config": "hpc_rope_norm",
+    "tileops": "FusedQKNormRoPEFwdOp + PagedKVCacheWriteFwdOp",
+    "function": "归一旋转后写 KV",
+    "parameters": "需 slot_mapping、cache、位置，单独核对 Q 量化",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/hpc/rope_norm.py#L88",
+    "check": "检查 QKV 原地更新、slot 映射及 K/V 缓存内容。未验证前不接管。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/norm.yaml#L380",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention.yaml#L789"
+    ]
+  },
+  {
+    "id": "C36",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "SparseAttnIndexer",
+    "config": "sparse_attn_indexer",
+    "tileops": "FP8LightningIndexerFwdOp + TopKSelectFwdOp",
+    "function": "补索引缓存与分块选择",
+    "parameters": "需 offset、页表与 out",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/sparse_attn_indexer.py#L1373",
+    "check": "按分段核对 top-k、无效槽和调用方缓冲区别名。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention_indexing.yaml#L1",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention_indexing.yaml#L154"
+    ]
+  },
+  {
+    "id": "C37",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "SparseAttnIndexerKpool",
+    "config": "sparse_attn_indexer_kpool",
+    "tileops": "FP8LightningIndexerFwdOp + TopKSelectFwdOp",
+    "function": "保留 K 池化及专用缓存",
+    "parameters": "需池化参数与索引缓存",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/glm5next/nvidia/sparse_indexer.py#L800",
+    "check": "核对池化边界、索引还原及写回，禁止同时导入两套实现。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention_indexing.yaml#L1",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention_indexing.yaml#L154"
+    ]
+  },
+  {
+    "id": "C38",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "StaticSinkAttention",
+    "config": "static_sink_attention",
+    "tileops": "GQAPagedFwdOp",
+    "function": "静态 sink 及缓存生命周期",
+    "parameters": "需静态 KV 和元数据，仅 sinks 不够",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/attention/static_sink_attention.py#L115",
+    "check": "核对静态 KV 与普通 KV 的生命周期和窗口，继续使用原生后端。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention.yaml#L224"
+    ]
+  },
+  {
+    "id": "C39",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "FusedMoEModularMethod",
+    "config": "modular_fused_moe",
+    "tileops": "FusedMoEExpertsFwdOp",
+    "function": "通过 apply 保留专家调度与通信",
+    "parameters": "沿用 quant_method、expert_map、路由权重",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/fused_moe/fused_moe_modular_method.py#L32",
+    "check": "先追踪具体专家后端和权重布局，避免重复路由或通信。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/moe.yaml#L40"
+    ]
+  },
+  {
+    "id": "C40",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "MHCPreDelayedOp",
+    "config": "mhc_pre_delayed",
+    "tileops": "HyperConnectionPreFwdOp + HyperConnectionPostPreFwdOp",
+    "function": "补跨步混合状态",
+    "parameters": "新增前一步 pre_mix 输入与下一步输出",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mhc.py#L312",
+    "check": "检查五项返回值及无 post 时的残差别名，保留原生。",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/sequence_modeling.yaml#L1",
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/sequence_modeling.yaml#L69"
+    ]
+  },
+  {
+    "id": "C41",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "SituAndMul",
+    "config": "situ_and_mul",
+    "tileops": "暂无匹配",
+    "function": "补 tanh 门",
+    "parameters": "需 beta、linear_beta",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L162",
+    "check": "需要专用实现或新融合，分别测两种 linear_beta 路径。",
+    "specs": []
+  },
+  {
+    "id": "C42",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "GeluAndMulSparse",
+    "config": "gelu_and_mul_sparse",
+    "tileops": "暂无匹配",
+    "function": "补统计稀疏掩码",
+    "parameters": "需目标稀疏度与阈值",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L304",
+    "check": "对照稀疏率、阈值附近输入与两种 GELU 近似。",
+    "specs": []
+  },
+  {
+    "id": "C43",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "SwigluOAIAndMul",
+    "config": "swigluoai_and_mul",
+    "tileops": "暂无匹配",
+    "function": "补奇偶交错、限幅及 up+1",
+    "parameters": "需 alpha、limit、交错开关",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L476",
+    "check": "覆盖交错布局、截断边界和加一顺序。",
+    "specs": []
+  },
+  {
+    "id": "C44",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "SwigluStepAndMul",
+    "config": "swiglustep_and_mul",
+    "tileops": "暂无匹配",
+    "function": "补激活后截断",
+    "parameters": "增加截断时机及上限",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L510",
+    "check": "在阈值两侧对照，不能直接复用 swiglu_limit。",
+    "specs": []
+  },
+  {
+    "id": "C45",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "XIELU",
+    "config": "xielu",
+    "tileops": "暂无匹配",
+    "function": "实现分段激活",
+    "parameters": "需可学习系数与分段参数",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/activation.py#L680",
+    "check": "核对零点、两侧极值和模型权重参数。",
+    "specs": []
+  },
+  {
+    "id": "C46",
+    "group": "",
+    "scope": "本次无覆盖",
+    "hook": "FusedMMInputNorm",
+    "config": "fused_mm_input_norm",
+    "tileops": "暂无匹配",
+    "function": "实现像素缩放及通道归一",
+    "parameters": "传均值、标准差、缩放系数和输出 dtype",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/fusion/mm_input_norm.py#L220",
+    "check": "测 uint8 图片与 patch 两种布局、通道顺序和输出精度。",
+    "specs": []
+  },
+  {
+    "id": "L01",
+    "group": "gemm",
+    "scope": "模型热路径",
+    "hook": "MergedColumnParallelLinear.gate_up_proj",
+    "config": "",
+    "tileops": "GEMMFwdOp",
+    "function": "复用未量化乘法，保留加载器、切分和通信",
+    "parameters": "trans_b=True，W[N,K]=34816 × 5120，无 bias，无权重重排",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py",
+    "check": "记录形状和捕获。L04、L06 共用同一计数键",
+    "specs": []
+  },
+  {
+    "id": "L02",
+    "group": "gemm",
+    "scope": "模型热路径",
+    "hook": "RowParallelLinear.down_proj",
+    "config": "",
+    "tileops": "GEMMFwdOp",
+    "function": "复用未量化乘法，保留加载器、切分和通信",
+    "parameters": "trans_b=True，W[N,K]=5120 × 17408，无 bias，无权重重排",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py",
+    "check": "记录形状和捕获。L04、L06 共用同一计数键",
+    "specs": []
+  },
+  {
+    "id": "L03",
+    "group": "proj",
+    "scope": "模型热路径",
+    "hook": "MergedColumnParallelLinear.in_proj_qkvz",
+    "config": "",
+    "tileops": "GEMMFwdOp",
+    "function": "复用未量化乘法，保留加载器、切分和通信",
+    "parameters": "trans_b=True，W[N,K]=16384 × 5120，无 bias，无权重重排",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py",
+    "check": "记录形状和捕获。L04、L06 共用同一计数键",
+    "specs": []
+  },
+  {
+    "id": "L04",
+    "group": "proj",
+    "scope": "模型热路径",
+    "hook": "RowParallelLinear.out_proj",
+    "config": "",
+    "tileops": "GEMMFwdOp",
+    "function": "复用未量化乘法，保留加载器、切分和通信",
+    "parameters": "trans_b=True，W[N,K]=5120 × 6144，无 bias，无权重重排",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py",
+    "check": "记录形状和捕获。L04、L06 共用同一计数键",
+    "specs": []
+  },
+  {
+    "id": "L05",
+    "group": "proj",
+    "scope": "模型热路径",
+    "hook": "QKVParallelLinear.qkv_proj",
+    "config": "",
+    "tileops": "GEMMFwdOp",
+    "function": "复用未量化乘法，保留加载器、切分和通信",
+    "parameters": "trans_b=True，W[N,K]=14336 × 5120，无 bias，无权重重排",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py",
+    "check": "记录形状和捕获。L04、L06 共用同一计数键",
+    "specs": []
+  },
+  {
+    "id": "L06",
+    "group": "proj",
+    "scope": "模型热路径",
+    "hook": "RowParallelLinear.o_proj",
+    "config": "",
+    "tileops": "GEMMFwdOp",
+    "function": "复用未量化乘法，保留加载器、切分和通信",
+    "parameters": "trans_b=True，W[N,K]=5120 × 6144，无 bias，无权重重排",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py",
+    "check": "记录形状和捕获。L04、L06 共用同一计数键",
+    "specs": []
+  },
+  {
+    "id": "D01",
+    "group": "decode",
+    "scope": "模型热路径",
+    "hook": "QwenGatedDeltaNetAttention._forward_core_decode_non_spec",
+    "config": "",
+    "tileops": "GDNFwdOp",
+    "function": "跳过状态 gather、where 和 scatter。仅在卷积前决定回退",
+    "parameters": "initial_state=[P,48,128,128] FP32，槽距 851968。复用 int32 state_indices，0 转 -1，按 pitch 编译",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py",
+    "check": "核对别名、空槽、尾部填充、更新后状态和 graph 命中",
+    "specs": []
+  },
+  {
+    "id": "A01",
+    "group": "gqa",
+    "scope": "模型热路径",
+    "hook": "FlashAttentionImpl.forward",
+    "config": "",
+    "tileops": "GQAPagedFwdOp",
+    "function": "按物理页号读交错 KV，覆盖 BS1、varlen 和 WS 内核。保留原生写入",
+    "parameters": "BF16 页 [P,4,832,512]，K/V 视图步长 (1703936,2048,512,1)，沿用 block_table 与 seq_lens",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/flash_attn.py",
+    "check": "乱序页、跨页、部分尾页、原缓存无改写、B1/B4",
+    "specs": []
+  },
+  {
+    "id": "A02",
+    "group": "",
+    "scope": "保留原生",
+    "hook": "FlashAttentionImpl.do_kv_cache_update",
+    "config": "",
+    "tileops": "PagedKVCacheWriteFwdOp",
+    "function": "保留原生写缓存，读路径收益不可归到写入",
+    "parameters": "需核对 slot_mapping 和 512 通道交错布局",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/flash_attn.py",
+    "check": "核对原地写和 padding",
+    "specs": []
+  },
+  {
+    "id": "D02",
+    "group": "",
+    "scope": "保留原生",
+    "hook": "causal_conv1d_update",
+    "config": "",
+    "tileops": "待对齐",
+    "function": "保留卷积及缓存更新，禁止失败后重复执行",
+    "parameters": "沿用 conv_state_indices、卷积权重、activation",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py",
+    "check": "卷积前检查 fallback，确认每步只更新一次",
+    "specs": []
+  },
+  {
+    "id": "L07",
+    "group": "",
+    "scope": "保留原生",
+    "hook": "MergedColumnParallelLinear.in_proj_ba",
+    "config": "",
+    "tileops": "GEMMFwdOp",
+    "function": "小 N 不在当前白名单",
+    "parameters": "W[96,5120]，需独立选择小 N 内核",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py",
+    "check": "单独测小 N 延迟",
+    "specs": []
+  },
+  {
+    "id": "L08",
+    "group": "",
+    "scope": "保留原生",
+    "hook": "ParallelLMHead",
+    "config": "",
+    "tileops": "GEMMFwdOp",
+    "function": "保留词表投影、logits 处理和采样",
+    "parameters": "W[248320,5120]，需核对 padding 与 logits 精度",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/vocab_parallel_embedding.py",
+    "check": "核对词表范围和生成顺序",
+    "specs": []
+  }
+]

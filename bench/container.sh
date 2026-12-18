@@ -23,6 +23,10 @@ docker run --rm --gpus "device=$GPU" --shm-size=8g --entrypoint bash \
     set -eu
     unset PIP_CONSTRAINT
     python -m pip install --no-index --no-deps /wheels/*.whl
+    if [[ "$1" == contracts ]]; then
+        python -u /src/bench/contracts.py
+        exit
+    fi
     if [[ "$1" != native ]]; then
         mkdir /tmp/plugin
         cp -R /src/pyproject.toml /src/tileops_vllm /tmp/plugin/

@@ -149,9 +149,14 @@ class TileChunk(ChunkGatedDeltaRule):
             or cu is None
         ):
             return native(*args, **kw)
-        y, last = gdn()(q, k, v, g.to(q.dtype), beta.to(q.dtype), state, cu_seqlens=cu.long())
+        if not getattr(gdn(), "supports_fp32_prefill_gates", False):
+            g, beta = g.to(q.dtype), beta.to(q.dtype)
+        elif g.dtype != beta.dtype or g.dtype not in (q.dtype, torch.float32):
+            return native(*args, **kw)
+        y, last = gdn()(q, k, v, g, beta, state, cu_seqlens=cu.long())
         if runtime.checking:
             ref = native(*args, **kw)
+            runtime.calls[f"gdn/gates/{g.dtype}"] += 1
             runtime.compare("gdn/y", y, lambda: ref[0])
             runtime.compare("gdn/state", last, lambda: ref[1])
         return y, last
@@ -205,10 +210,18 @@ class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
                 mixed_qkv, b, a, core_attn_out, attn_metadata
             )
 
-        # The paged state pool has a padded row stride. Gather just the active slots.
+        # A stock TileOPs pooled call would materialize the entire padded pool.
         # Decide fallback before convolution, which mutates its own cache.
         conv, pool = self.kv_cache[:2]
         slots = indices[:n]
+        direct = (
+            getattr(recurrent(), "supports_padded_decode_pool", False)
+            and slots.ndim == 1
+            and slots.dtype == torch.int32
+            and pool.shape[1:] == (48, 128, 128)
+            and pool.stride()[1:] == (16384, 128, 1)
+            and pool.stride(0) >= 48 * 16384
+        )
         w = self.conv1d.weight
         packed = qwen.causal_conv1d_update(
             mixed_qkv[:n],
@@ -220,16 +233,22 @@ class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
             validate_data=False,
         )
         query, key, value = packed.split([2048, 2048, 6144], dim=-1)
-        initial = pool.index_select(0, slots)
+        check = runtime.checking and "decode/y" not in runtime.samples
+        if check or not direct:
+            initial = pool.index_select(0, slots)
+        # vLLM reserves zero. TileOPs ignores negative slots.
+        kwargs = {"state_indices": slots.masked_fill(slots <= 0, -1)} if direct else {}
         if runtime.probing:
             runtime.mark("decode", n)
+            runtime.mark("pooled" if direct else "staged", n)
         y, last = recurrent()(
             query.view(n, 1, 16, 128),
             key.view(n, 1, 16, 128),
             value.view(n, 1, 48, 128),
             a[:n].view(n, 1, 48),
             b[:n].view(n, 1, 48),
-            initial,
+            pool if direct else initial,
+            **kwargs,
             A_log=self.A_log.detach().float(),
             dt_bias=self.dt_bias.detach().float(),
         )
@@ -251,13 +270,16 @@ class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
                     use_qk_l2norm_in_kernel=True,
                 )
                 runtime.compare("decode/y", y, lambda: out)
-                runtime.compare("decode/state", last, lambda: ref[1:])
+                runtime.compare(
+                    "decode/state", pool.index_select(0, slots) if direct else last, lambda: ref[1:]
+                )
             else:
                 runtime.calls["decode/y"] += 1
                 runtime.calls["decode/state"] += 1
         # Padding may enter a captured graph. Preserve the reserved row.
         valid = (slots > 0).view(n, 1, 1, 1)
-        last = torch.where(valid, last, initial)
+        if not direct:
+            last = torch.where(valid, last, initial)
+            qwen.scatter_states(pool, last, slots)
         y = torch.where(valid, y, 0.0)
-        qwen.scatter_states(pool, last, slots)
         core_attn_out[:n].copy_(y[:, 0])

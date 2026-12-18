@@ -37,7 +37,7 @@ def select(*groups):
     """Choose kernels before creating a single-process LLM. This cannot change a replayed graph."""
     from . import runtime
 
-    unknown = set(groups) - {"gemm", "proj", "gqa", "gdn", "decode"}
+    unknown = set(groups) - {"gemm", "proj", "gqa", "gdn", "decode", "silu", "norm"}
     if unknown:
         raise ValueError(f"Unknown kernel groups: {sorted(unknown)}")
     from vllm import envs
@@ -46,4 +46,6 @@ def select(*groups):
         raise RuntimeError("select requires VLLM_ENABLE_V1_MULTIPROCESSING=0")
     if not groups:
         raise ValueError("Specify at least one kernel group")
+    if {"silu", "norm"}.intersection(groups):
+        from . import pointwise  # noqa: F401
     runtime.configure("+".join(groups), False)
