@@ -6,7 +6,7 @@ No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` swi
 
 [H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
 
-[Operator map and proposed changes](ops/README.md) · [Operator boundaries and PR #3417 results](ops/BOUNDARIES.md) · [TileOPs patch](patches/tileops.patch)
+[Operator map and proposed changes](ops/README.md) · [Layout risks and recommended changes](ops/BOUNDARIES.md) · [TileOPs patch](patches/tileops.patch)
 
 ## Scope
 

@@ -1,73 +1,74 @@
-# Qwen3.8-27B 算子改动决策表
+# TileOPs 接入 vLLM 时，哪些算子在重复搬数据？
 
-**先改 A01 的读路径，保留 A02 的原生写入。** 当前目标是消除读历史 K/V 时的整池复制。单独换写入算子不会改变读端的复制量。D01 的递推状态原地更新独立立项。独立审阅已完成。H200 两轮回放均显示 #3417 直传消除了整池复制，B1 读端较快，B4 读端仍慢于原生。
+**27B 先改 D01 的状态池访问，再改同一算子的五个输入视图。** 其他模型优先核对 KDA 的共享状态处理、MHA 的分页寻址、稀疏索引历史键和多卡共享专家分片。后几项有源码依据，尚无这个模型上的性能证据。
 
-适用范围为 vLLM 0.35.0、Qwen3.8-27B 纯文本、BF16、TP1、H200，TileOPs 基线 `a90052913`。[清单编号](README.md) · [布局排查](LAYOUT.md) · [GQA 同卡对照](https://github.com/superAngGao/tileops-vllm/blob/5ec03b1d5738fa65e53e269177b7464b2518e350/DIRECT.md)
+[57 项接入清单](README.md) · [逐行源码索引](layout_sites.csv) · [历史 CUPTI 明细](LAYOUT.md) · [复扫脚本](scan_layout.py)
 
-## 一个新增 token 经过哪些环节
+## 先看已测到的代价
 
-以页长 832、已有 128 个 token、首个逻辑页映射到物理页 7 为例。vLLM 准备写槽 `7 × 832 + 128 = 5952` 和本次可见长度 129。写端只写入槽 5952 的 K/V。读端按 `block_table[请求,0] = 7` 和长度 129 访问历史与本次 K/V，查询边界来自 `query_start_loc`。写入后的长度由运行时提供，读算子不递增长度。
+H200、vLLM 0.35.0、Qwen3.8-27B 纯文本 BF16 TP1。下表是旧适配器 B4 解码，每步每层 GPU 忙时的中位数。GDN 有 48 层，GQA 有 16 层。分项分别取中位数，不能直接相加预测提速。
 
-当前 [FlashAttentionBackend](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/flash_attn.py#L464) 将写入与计算分开。[Attention.forward](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/attention/attention.py#L591-L629) 先安排更新，随后执行注意力。插件继承 [do_kv_cache_update](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/flash_attn.py#L1524-L1558)，只替换 [forward](https://github.com/superAngGao/tileops-vllm/blob/5ec03b1d5738fa65e53e269177b7464b2518e350/tileops_vllm/attention.py#L18-L89)。这里的 **append 是追加新 token 的动作**，运行时负责安排位置，一次 write 把当前 K/V 写入显存。[TileOPs 说明](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_ops/attention/gqa/paged.py#L29-L62) 指定可用 `PagedKVCacheWriteFwdOp` 完成此写入。当前链路无需再调用一个 append kernel。
-
-## 改动位置与能力边界
-
-| 清单项与职责 | 负责的数据和动作 | 改哪里、何时改 | 不能跨过的边界 |
+| 清单项 | 证据和根因 | TileOPs 应改哪里 | 接入仓库应改哪里 |
 |---|---|---|---|
-| 运行时分配与映射 | [分配缓存](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/worker/utils.py#L596)、[分配请求块](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/kv_cache_manager.py#L428)、[计算写槽](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/worker/gpu/block_table.py#L419-L432)，提供页表、长度及物理布局 | 本轮保持 vLLM 原样。若要独立存放 K、V，需协调分配、读、写及缓存复用 | 算子不能擅自换底层存储、分配新页或改请求长度 |
-| A02 追加与写入 | `slot_mapping` 指定新 K/V 落点，原生 `reshape_and_cache_flash` 原地写 | **保留原生**。若要替换，在插件覆盖 `do_kv_cache_update`，保留更新顺序和依赖，同时改 [写端规格](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/attention.yaml#L797-L810) 和[写内核](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_kernels/attention/paged_cache_write.py)，支持交错目标视图的步长和偏移 | [现有支持](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_ops/attention/paged_cache_write.py#L60-L95) 针对来源 token 的行步长。目标 K/V 要求连续且可写。按 `N=slot_mapping.numel()` 裁剪带填充的新 K/V，BF16 缓存不传量化 scale。不能只写临时副本，不能重复写入或重复旋转 K |
-| A01 分页读取 | Q、K/V 视图、原始物理页表和有效长度 → 注意力输出 | **优先**。在 [GQAPagedFwdOp](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_ops/attention/gqa/paged.py#L226-L245) 分流布局，在 [B1](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_kernels/attention/gqa/paged_decode_bs1.py)、[通用](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_kernels/attention/gqa/paged.py)、[WS](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_kernels/attention/gqa/paged_ws.py) 各自核对寻址、拷贝和编译缓存键。仅为已验证的实现放行 | 读端不修改缓存。此次不加必填参数，不改分配、写入或 softmax。可选 `out` 只省输出复制 |
-| 显式 gather | [PagedKVCacheGatherFwdOp](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_ops/attention/paged_cache_gather.py#L25-L36) 把给定范围复制到独立输出 | 下游需要密集输出时才考虑，先检查源缓存连续性。旧适配器自做 `index_select`，未调用该 Op | 标准分页读取不要求先取页、重编号或重建页表 |
-| D01 GDN decode | [递推](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2675-L2703) 读取旧状态，计算输出并更新选中槽位 | **独立优先项**。先让[共享 Op](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_ops/linear_attention/_delta_rule.py#L44-L92) 和 GDN 内核支持带填充的状态槽距。再单测 [QKV 和门控打包](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_kernels/linear_attention/gdn/decode.py#L159-L174) | 更新属于递推。原生卷积保留原索引。直传 TileOPs 递推时把 `≤0` 映为 `-1`，对跳过的输出另行清零。不能与 KV 写入共用槽号假设，不能改变共享 KDA 默认行为 |
-| D02 卷积更新 | [CausalConv1dUpdateFwdOp](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_ops/mamba/causal_conv1d.py#L225-L268) 维护卷积历史，和 D01 的 FP32 状态不同 | 保留原生。替换时先查 `conv_state` 槽距和通道步长，再改[可写规格](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/mamba.yaml#L197)及卷积内核 | 若改用 TileOPs，必须单独处理卷积填充槽。整段回退在卷积前决定，避免已更新一次又重跑 |
-| C26 GDN prefill | [vLLM](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2325-L2346) 在当前调用外准备活跃状态并写回 | 在 GDN prefill 单测门控 dtype、偏移与末状态。保留现有状态交接 | 不能把原生已有的数据搬运算成插件新增成本 |
-| 其余候选 | L01–06 GEMM、C02/C11 激活与归一化、C12–14 融合路径、C28/C39 专家、C36/C37 索引 | [逐项边界](LAYOUT.md)。先查命中和实际拷贝，再决定是否改权重预处理、激活布局或历史索引管理 | 不能仅凭 `.contiguous()` 调用判定发生拷贝。稠密 27B 不提供 MoE 和稀疏索引性能证据 |
+| D01 状态池，第一优先 | [旧路径](../bench/layout_audit.json) 提取活跃槽、掩码、散写共 **30.50 µs**，完整路径 53.37 µs，递推核心 5.63 µs。直接传带填充的池给[共享 Op](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/linear_attention/_delta_rule.py#L44-L93) 又会触发整池连续化及回写。后者为源码推导 | 在共享 Op 按已支持的内核和布局分流。[GDN decode](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/linear_attention/gdn/decode.py#L144-L173) 复用已有 `initial_state`、`state_indices`，内部从 `stride(0)` 取槽距，加到编译键和读写地址。保持调用者原池别名，先限单步非推测解码 | [TileRecurrent 调用处](../tileops_vllm/adapters.py#L180-L285) 直传池和槽号。命中后去掉正常路径的 `index_select / where / scatter` 状态往返。保留独立校验所需快照，不把快照放进计时 |
+| D01 输入视图，第二优先 | 同一层还有 **9.40 µs** 的五次打包。卷积结果拆出 Q/K/V，另有两路门。切片本身可共享存储，多行视图被[内核入口](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/linear_attention/gdn/decode.py#L159-L173) 再次整理 | 先支持末维连续、头内紧排、token 行距不同的 q/k/v/g/beta，分别取步长，保留每个切片起点。[另一 decode 入口](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/linear_attention/gdn/decode.py#L291-L302) 不使用槽索引，不开放池更新。无需新增打包格式 | 保留 `split/view`。不预先拼接或复制。B1 可能本来零复制，必须测 B4。单独核对 `A_log/dt_bias` 的类型转换，只有静态权重才考虑在加载后转换一次 |
+| D01 输出和填充 | 填充判断、掩码和输出复制合计 **6.34 µs**，不能全算作输出复制 | 可选支持 `out` 或复用调用方输出。明确无效槽的输出语义，[现有 -1 只保证不写该槽](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/linear_attention/gdn.py#L143-L152) | 原生卷积接收原始槽号。递推才将保留槽 0 和负槽映到 -1，跳过的输出清零。在确认内核保证清零前保留掩码。整段回退在卷积更新之前决定 |
+| A01 分页读，A02 追加写 | [旧适配器](../PROFILE.md) 先取页再重建表。[原版直传](https://github.com/superAngGao/tileops-vllm/blob/5ec03b1/DIRECT.md) 时读端仍整理整池。两者是不同路径 | A01 按原始页号和实际步长读缓存。A02 只写当前 K/V。若未来换写端才扩展[写目标布局](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/attention.yaml#L797-L802)和[写地址](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/attention/paged_cache_write.py)，保留源 token 行距支持 | [插件](../tileops_vllm/attention.py#L68-L96) 直传原始表和 K/V 视图。布局不支持就选原生读。保留原生 `do_kv_cache_update`，追加只写一次。运行时仍负责分配页、长度和槽号 |
 
-## [上游 #3417](https://github.com/tile-ai/TileOPs/pull/3417) 的取舍
+**D01 的最小改动**　池为 `[P,48,128,128]` FP32。实测槽距 851968 个元素，逻辑大小 786432 个元素，每槽有效载荷 3 MiB。内核用 `pool_base + slot × 851968 + 槽内偏移` 定位，不能把逻辑大小当作实际槽距。每个有效槽独占写入，最后一个槽只需覆盖有效数据。固定 B4 扩大 P，检查时间和临时显存是否随池容量增加。再固定 P 改变活跃槽数，以区分整池复制和逐槽更新。现有实验补丁尝试过槽距适配，下表及建议以未打补丁的主仓代码为准。
 
-建议复用 [cc216b740 的布局识别](https://github.com/tile-ai/TileOPs/blob/cc216b740696a6d5c111b87dc50c2a73982b59ee/src/tileops/_kernels/attention/gqa/paged_layout.py#L8-L50) 和按布局编译的做法，先用于 A01。外部 Op 调用签名不变，内部接口改收四维 K/V。对于本次 BF16 布局，物理页距为 832 行，token/head 步长分别为 2048、512 个元素，V 比 K 偏移 256 个元素。三维视图足以表达它。逻辑页长用于查页表，物理页距用于算地址，二者分开后也能处理整行填充。
+## 清单外哪些算子有相同风险
 
-- **接入条件**　[本分支](../tileops_vllm/attention.py#L70-L91) 检查私有标记 `supports_interleaved_kv`，该提交没有此标记，原样安装仍会取页。本次验证使用[直传分支](https://github.com/superAngGao/tileops-vllm/blob/5ec03b1d5738fa65e53e269177b7464b2518e350/tileops_vllm/attention.py#L70-L88)和独立的 PR 源码，勿叠加旧补丁。
-- **需要补测**　[新增测试](https://github.com/tile-ai/TileOPs/blob/cc216b740696a6d5c111b87dc50c2a73982b59ee/tests/ops/test_gqa_paged.py#L662-L701) 检查输出、指针和布局切换，采用页长 64。建议补入页长 832、24/4 头、D256 的混合长度预填充、跨页与图回放。另测起始地址偏移 2 字节但行和头步长对齐的 BF16 切片。当前检查步长，还需验证 TMA 实际起始地址对齐。这是待测风险，未在本次实测中观察到故障。K/V 步长不匹配会退回连续化。建议插件在读前判定，不支持的布局直接用原生读端。
+下表是对 TileOPs 源码和规格的静态核对。**要求连续**说明当前不接受某些视图，不能据此断定运行中发生过复制。各项只有匹配真实调用布局才值得实现。
 
-## 独立审阅后修订
+| 具体入口 | 限制及触发条件 | 建议改动和边界 |
+|---|---|---|
+| [KDA](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/linear_attention/kda.py#L136-L165) | 和 D01 共用 `_delta_rule.py` 的整池处理。[decode](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/linear_attention/kda/decode.py#L144-L170) 还会转置打包。未用门参数时取 `state.view(-1)[:1]`，带填充的多槽池可能无法展平 | 给 KDA 单独接入槽距，在其内核支持前保留原路径。占位参数改为独立的小缓冲或可直接访问的单元素视图。分别测单步、多步与回滚，不能因 GDN 可用就全局删除连续化 |
+| [MHAPagedFwdOp](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/mha.py) | 输入是三维行池。[普通内核](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/attention/mha/decode_paged.py#L449-L456)与 [WS](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/attention/mha/decode_paged_ws.py#L85-L91) 都声明紧排 K/V，页号乘逻辑页长。Op 没有显式整池复制，但调用方可能被迫打包 | 可合并页和行时保留三维视图，内核读实际行距、头距。页间有空隙时仅凭三维视图不能恢复物理页距，需要另接四维视图或明确页距。保持现有紧排调用，未支持时在上层回退 |
+| [MLAPaged](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/attention.yaml#L641-L657)、[DSAPaged](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/attention.yaml#L913-L935)、[MLA 写入](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/mla_cache_write.py#L105-L125) | 两个读算子要求连续的压缩缓存，写端要求连续可写的目标。MLA 写前还可能整理本轮 `kv_c/k_pe`。DSA 的 uint8 记录有专用编码 | 先量真实页距和记录长度。读端只扩展物理寻址，保留量化格式及 scale。写端只在目标不兼容时单独扩展槽到地址的映射。不能把压缩记录当普通 K/V 两半 |
+| [PagedKVCacheGatherFwdOp](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/paged_cache_gather.py#L89-L123) | [源池要求连续](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/attention.yaml#L969-L980)。非连续 `out` 会分配临时结果再写回 | 取出指定行本身是算子功能。先给内核传输出行距，直接写目标切片。若源池有填充再加页距。普通分页 Attention 无需先调用 gather |
+| [GatedPoolCompress](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/attention_indexing.yaml#L120-L128)、[BlockIndexPrepare](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/attention_block_index_prepare.yaml#L12-L20) | 前者已有 `state_slots`，但两个状态池均要求连续。后者的环形缓冲和块键按批次排列，均原地更新 | 前者从两份池各取槽距，按同一槽号定位。后者先确认批次行是否等于持久槽，不相等才增加槽映射。只改压缩或索引准备阶段，验证环绕、换批和未选槽 |
+| [IndexedAttentionDecode](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/sequence_modeling/indexed_attention_decode.py#L52-L84)、[融合 GDN Decode](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/sequence_modeling.yaml#L268-L285) | 前者按批次位置读写两份缓存，后者在一次调用中更新卷积和递推状态。两者均要求紧排的批内缓存 | 先确认是否需要持久池。位置索引不能代替物理页表。若接口已融合写入，不得再执行外部写入。两个状态要分别支持寻址，无法一次满足时保留原有分步调用 |
+| [SSDRecurrent](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/mamba/ssd_recurrent.py#L52-L75)、[Mamba2](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/mamba/mamba2_fwd.py#L171-L181)、[SelectiveScan](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/mamba/selective_scan.py#L116-L128) | SSD 原地更新连续批内状态。后两者可能整理传入的初态。它们并不都接收带槽号的池 | 批内状态只需处理批距及输入切片。只有接收整池、且批次顺序与物理槽不同的接口需要额外槽索引。先测真实传入范围 |
+| [GLA](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/linear_attention/gla/fwd.py#L99-L110)、[DeltaNet](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/linear_attention/deltanet/fwd.py#L102-L112) | 入口会整理 token、初态和偏移。当前接口按序列返回末态 | 先把行距传到实际执行内核，必要时允许初态批距。保留末态返回语义。没有持久池证据时不引入原地散写 |
+| [NGramHash](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/sequence_modeling/ngram_hash.py#L82-L106) | 已把 context 行列步长传入调用描述，原始可写 context 直接交给内核 | 可作为槽池设计参考。继续复用现有约定，仅做布局切换与回滚回归 |
 
-独立审阅者对照 vLLM 和 TileOPs 源码，认可 A01 优先、A02 保留原生。按审阅意见明确了三个边界。
+## 历史键、分片权重与长序列激活
 
-- **回退时机**　A02 已写完时，在发起 A01 计算前判定布局是否受支持，必要时调用父类只读 `forward`。禁止捕获 CUDA 执行错误后重跑整层。
-- **写入契约**　写槽数界定本次输入长度，跳过无效槽。保留 vLLM 用于保证先写后读的依赖，不能靠两次独立调度碰巧有序。
-- **递推状态**　保留原生卷积的索引语义，递推阶段单独转换填充槽并清零相应输出。整条路径的准入检查要在任何原地更新前完成。
+以下是其他模型或布局中的候选问题。按数据何时变化来决定改动位置，避免把每步会变的输入缓存起来，也避免给所有算子统一添加步长参数。
 
-## H200 上的 #3417 与原生对照
+| 清单项或相邻算子 | 哪一步可能多搬数据 | 具体改法 |
+|---|---|---|
+| C36、C37 稀疏索引 | [FP8LightningIndexer](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/fp8_lightning_indexer.py#L85-L114) 不传 scale 时会量化整份传入的 K。即使给了 scale，也会整理 K 和 scale。[TopK](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/topk_select.py#L91-L109) 对非连续 logits 另有复制 | 先确认传入范围。若每步提交历史键，在写索引缓存时只量化新增键并保存配套 scale。评分端复用 FP8 Q/K 和 scale，优先支持带行距的键。真正分页、物理页不相邻时还需显式页表和长度，单靠步长不够。TopK 只处理分数和索引，验证 offset、尾部和并列顺序 |
+| C28、C39 专家，C15 路由 | [专家规格](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/moe.yaml#L51-L64) 要求连续权重、int32 ID 和 FP32 权重系数。未发现这些约束本身会强制每步复制所有专家 | 路由端直接产出匹配的 ID 和系数。保留必要的专家排序与 token 分发。在权重加载、分片完成后一次性准备不变的布局，先检查是否已匹配。不要把路由融合和权重整理合为一项 |
+| 清单外的 [FusedMoESharedExpertFwdOp](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/moe/fused_moe_shared_expert.py#L114-L132) | 提供共享权重且 TP > 1 时，forward 内每次 `cat` 两段 gate/up，另对 down 列分片做连续化。**与上行普通专家分开** | 让接入方在每个 rank 加载后生成本地分片。现有入口按完整权重再切，需另支持已分片输入或独立预处理入口，避免二次切分。换权重时刷新，保留归约。验收看第二步起是否仍有权重拼接 |
+| 清单外的 [Embedding](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/indexing/embedding.py#L79-L94) | `max_norm=None` 时会对非连续权重整理整张词表，即使只查几行 | 末维连续的带填充词表优先让内核按行距查表。也可在加载时准备只读布局，先检查和 LM Head 的权重共享。开启 max_norm 时保留原地更新，不能缓存过期副本 |
+| 量化矩阵乘 [BMMFP8](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/gemm/bmm.py#L175-L209)、[GEMM](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/gemm/gemm.py#L243-L255) | BMM 的 B 若不满足 K 最内层，可能逐次转置或打包。量化 GEMM 还会规范化 scale | 常量 B 在加载时按 K 最内层准备，核对 `trans_b` 和 scale 轴。动态 B 先测出现频率，再决定是否另加内核布局。不能把这些风险套到已测 BF16 线性组 |
+| C27 编码器注意力、[MLA varlen](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/mla.py#L250-L256)、[NSA varlen](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/nsa.py#L224-L229) | [Dense](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/gqa/dense.py#L108-L112) 和 [Varlen](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/attention/gqa/varlen.py#L191-L205) 等入口整理 Q/K/V。宽投影切片可能复制整段序列 | 让实际命中的内核接受各自 token 行距和起点，保留独立 Q、KV 偏移和头布局。先在长序列测切片与紧排两组。这里的数据量随输入长度变化，无需引入页管理 |
+| C25、C33 分组量化与拼接 | [Concat](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/indexing/concat.py#L51-L60) 可能先复制切片再拼接。[FP8 非原地入口](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/quantization/fp8_quant.py#L99-L117) 还要求紧排输入。拼接输出已连续时不会再次复制 | 先复用 `out_q`。若中间拼接确实昂贵，量化内核直接读两段输入并写最终码和 scale，测试量化组跨分界的情形。[原地路径](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/quantization/group_quant.py#L196-L219) 已支持一类行距，不要重复改 |
+| C16、C17 卷积，C18–C21、C40 多流残差 | [卷积](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/convolution.py#L205-L215) 会整理输入和权重。[多流残差](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/sequence_modeling/hyper_connection.py#L310-L321) 的部分路径会整理 x、残差和混合矩阵 | 静态卷积权重一次准备，激活先量 channels-last 的实际转换。多流残差保留广播视图，按 Pre、Post、融合入口分别核实。只对高频非连续输入扩展内核 |
+| 清单外的 [采样](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/sampling/_base.py#L10-L19) 与[推测采样](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/sampling/chain_speculative_sampling.py#L68-L75) | 裁剪词表或批次后 logits、概率矩阵可能有行间隙 | 先对照有效词表与实际行距。只在观察到整行打包时支持行距，屏蔽填充列，保留 RNG、拒绝采样和有效词表语义 |
 
-固定 TileOPs `cc216b740` 和[直传插件 5ec03b1](https://github.com/superAngGao/tileops-vllm/blob/5ec03b1d5738fa65e53e269177b7464b2518e350/bench/run.py)，只开 GQA。原生进程不装插件。两组均保留原生写入，缓存池 128 页，每请求输入 128、生成 32 个 token。每次启动独立引擎，每批预热 2 次，计时包含预填充与 31 次解码图回放。吞吐按整批输出数除以耗时中位数计算。
+## 其余清单项，哪些先不动
 
-| 运行顺序与次数 | 批量 | 每层读端 µs 原生 → PR | 请求吞吐 token/s 原生 → PR | 变化 |
-|---|---|---:|---:|---:|
-| PR 先跑，各 7 次 | B1 | 12.44 → 8.93 | 58.75 → 62.65 | +6.64% |
-| PR 先跑，各 7 次 | B4 | 13.02 → 15.11 | 242.40 → 240.12 | −0.94% |
-| 原生先跑，各 15 次 | B1 | 12.44 → 8.96 | 58.26 → 62.73 | +7.68% |
-| 原生先跑，各 15 次 | B4 | 13.06 → 15.18 | 225.42 → 239.89 | +6.42% |
+| 清单项 | 结论和准入条件 |
+|---|---|
+| D02、相邻的卷积预填充 | [两条路径](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/mamba.yaml#L125-L197) 的可写卷积历史都要求连续。[更新入口](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/mamba/causal_conv1d.py#L252-L269) 还会整理当前 x。先记录转置后槽、通道、时间三维步长。若确实不兼容，扩展规格与读写内核，保留 `conv_state_indices`、接受长度和填充约定。不要把卷积历史交给 D01，当前保持原生 |
+| C26 GDN prefill | [vLLM 在 OOT 调用外](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2325-L2346) 已经提取和写回批内状态。[适配器](../tileops_vllm/adapters.py#L137-L160) 主要核对门从 FP32 降精度和偏移转 int64。若原本就是 int64 不算复制。优先解决门精度并接续解码校验，不能在这个入口消除外层搬运 |
+| L01–L06，L07、L08 | [连续性守卫](../tileops_vllm/adapters.py#L65-L88) 已限制 BF16 路径。旧回放中 L01–L06 未发现新增独立复制。保持 `trans_b=True`，不改权重。L07 小投影、L08 词表头另测，未沿用前六项结果 |
+| C02–C11、C24、C29–C32、C34 | [已接入的激活和归一化](../tileops_vllm/pointwise.py) 对布局有守卫，校验用 clone 不计入正常推理。C29 若需要交换两半，优先让内核选择 gate 侧，避免 `cat`。其余先解决公式、残差、分片、通信或融合边界，暂无整池问题证据 |
+| C12–C14、C22、C23、C35 | [门控 norm](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/norm/rms_norm_gated.py#L250-L276) 已支持部分行距。[RoPE](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/rope.py#L155-L189) 某些原地切片先复制后写回。[融合 QK norm/RoPE](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/norm/fused_qk_norm_rope.py#L125-L154) 需要可写紧排 QKV。优先保留原生融合。若要接入，按实际 QKV 行距读写并验证未旋转区、V 和相邻切片不变。C35 另外核对写槽，K 只旋转一次 |
+| C38，C41–C46 | 前者需要静态 KV 生命周期和窗口语义，光有步长不够。后六项当前清单缺少直接对应算子，先确认功能匹配。均不据此立项改布局 |
 
-CUPTI 在计时完成后另跑，取第 5、12、19、26、31 次回放。每次先对 16 层求平均，再对五次取中位数。统计范围从 `reshape_and_cache_flash` 结束到 `_fused_sigmoid_gate_mul` 开始，仅计 GPU 忙时，排除写入及输出门控。[逐次数据](../bench/boundary_evidence.json)中的 `logical_kv_bytes` 为 K/V 逻辑容量 416 MiB，不能当成实测复制量。
+## 如何复核和验收
 
-- **确认消除了什么**　两轮每个采样层只看到两个 GQA 内核和一次输出复制。没有发现 `indexSelect`、重建页表或两次整池 K/V 布局转换。原生写入未变。与历史直传的区别可定位到读路径。
-- **还差在哪里**　B4 的核心约 13.92–13.95 µs，已高于原生读端。额外的 `output[:n].copy_(y)` 约 1.20 µs。增加可选 `out` 值得单测，即使省掉这次复制也无法单独填平 B4 差距。上游 PR 的 B4 交错布局 298.14 → 13.21 µs 是 64 页、KV 长度 159 的算子对照，不能换算成模型提速。
-- **吞吐的证据边界**　第一轮原生 B1 前四次约 545 ms，后三次约 508 ms。B4 吞吐变化在两轮间反向。另采的整图首末 GPU 事件跨度中位数，两轮都是 B1 缩短约 0.03–0.06 ms，B4 增长约 0.07 ms。解码图变化无法解释整次请求的全部差异，预填充与主机开销尚未拆开。暂不据此承诺端到端加速。
-- **正确性**　每轮 8/8 条对话共 126 个生成 token、定长 B1 的 1/1 条及 B4 的 4/4 条均与原生逐 token 一致。首个预填充样本 `[102,24,256]` 相对 L2 为 `4.62e-6`，最大绝对误差 `9.77e-4`。所选 token 的最大 logprob 差为 0.1052。生成一致不代表逐元素相同，也未覆盖超过 832 的跨页生成。
+1. **找出第一处实际搬运。** 在插件、Op 入口、编译程序调用前分别记录 shape、stride、storage offset、起始指针、dtype 和实际访问范围。使用同一份数据比较紧排、带填充、交错、起点偏移和不支持的布局。视图与底层存储共享时不要仅凭 `reshape`、`flatten` 或 `contiguous` 推断复制。
+2. **确认是哪层在处理数据。** [执行器](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/op_base.py#L1032-L1063) 可能先处理对齐并回写。即使行距正确，起点未对齐也可能触发[对齐副本](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/_aliasing.py#L123-L149)，需在插件构造切片时检查地址。[命名 target](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/op_base.py#L1139-L1147) 还会规范化非写入参数。内置实现需另查具体 Op 和内核。支持新布局时把影响代码生成的步长加入编译键，固定 shape 交替切换布局，核对缓存复用。不要全局删除转换或放宽全部规格。
+3. **验证原地行为。** 校验有效槽更新一次、未选槽和填充字节不变、输出别名及原池内容。覆盖乱序、多步、跨页、不同长度、图补齐和无效槽。若替换 A02，按 `slot_mapping.numel()` 裁剪新 K/V，跳过 -1，保留先写后读依赖。先配原生读验证写端。写完后只能改选只读计算，不重跑整层。
+4. **再看性能。** 同 GPU、同池容量、同输入，分别记录命中、CUPTI 核心和外围操作、临时显存、整图及端到端吞吐。校验快照与计时分开。对历史键改变上下文长度，对权重比较加载与稳态，对状态池分别改变池容量与活跃数。只有功能和直接收益均通过的路径才默认放行。
 
-**复现方式**　沿用[直传实验环境](https://github.com/superAngGao/tileops-vllm/blob/5ec03b1/bench/container.sh)，将 TileOPs 源码和脚本中的版本校验一同切到上述 PR 提交。用 `PYTHONPATH` 指向该源码的 `src`。下列命令分别在干净的原生环境和安装直传插件的环境执行，预建输出目录。第二轮调换顺序，目录名换为 `reverse3417ref`、`reverse3417`，次数改为 15。
+### 范围与复现
 
-```bash
-# 第一轮先运行直传插件，再运行原生对照
-python bench/run.py "$MODEL" results/verify3417 gqa --graph --gqa --repeat 7 --cupti
-python bench/run.py "$MODEL" results/verify3417ref native --graph --repeat 7 --cupti
-# 切回本报告分支，读取两个轮次的四份结果。历史联合实验可通过 --legacy 另行传入
-python -m bench.boundary_summary results
-```
+静态快照固定为 [TileOPs 97dff3e4d](https://github.com/tile-ai/TileOPs/tree/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops)。扫描 `_ops` 138 个和 `_kernels` 315 个 Python 文件，以及 `manifest/spec` 28 份 YAML。代码中共 295 个显式 `.contiguous()` 调用位置，规格中 17 个显式标记可写的输入有 15 个同时要求连续。这些候选位置包含反传、回退和辅助代码，不能当作 295 次实际复制。例如索引中的 [pool.clone()](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_kernels/attention/gqa/paged.py#L1053-L1071) 只用于提供自动调优样本。动态声明的原地语义、隐式重排、特定硬件路径仍需人工复核。历史实测基于 `a90052913`，不代表整仓都跑过 GPU。
 
-## 怎么验收
-
-1. **先隔离读端。** 冻结同一份已写入的真实缓存、Q、页表和有效长度，比较原生、原版直传和候选读内核。当前视图步长为 `(1703936,2048,512,1)`，页距恰为 `832 × 2048`，前两维可合并为视图。保留三维寻址，正确处理 token/head 步长及 V 起点偏移。页间另有 padding 的布局单独处理，写入已完成时可在 `forward` 内回退到原生只读计算，禁止重跑整层。A02 的写端回退须在写入前决定。
-2. **分开判定数值与速度。** 覆盖非顺序页、跨页、短尾、不同长度、预填充和解码。图补齐时检查有效 Q 行数与末偏移匹配，尤其是 B3 复用 B4 图。核对每个实际命中的变体、读前后缓存内容、输出误差及逐 token 结果。原版直传 B4 两次布局复制每层 579.89 µs，32 页时为 147.77 µs，核心约 14 µs。以相同页池、相同输入复测 CUPTI 和吞吐。[旧补丁](../patches/tileops.patch)的五组联合试跑曾出现 GQA 首样本相对 L2 约 0.552，见[样本摘录](../bench/boundary_evidence.json)。该结果不能单独定位根因，也不属于上游 PR。
-3. **仅在决定替换 write 时单测写端。** 比对原生与候选的物理落点和读回值，检查跨页、非连续物理页、跳过槽、缓存别名、未写区域及每步只写一次。写槽为 int64，-1 跳过，有效槽互异且在界内。先用原生读端验证，随后才做联合运行。D01、D02 分别检查多步乱序槽、重复填充、未选槽和原池别名。
+在接入仓库根目录安装 PyYAML 后执行 `python ops/scan_layout.py ../TileOPs --check`。脚本从本地 Git 对象读取固定提交，不切换工作树。移除 `--check` 可重新生成源码索引。索引中的 `manifest/spec` 行描述输入约束，Python 行描述调用位置。
