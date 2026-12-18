@@ -55,24 +55,37 @@ the engine. Start a fresh process to change a captured combination.
 
 ```python
 import os
+
 os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
 from tileops_vllm import select
 from vllm import LLM, SamplingParams
 
 select("gemm", "proj")
 llm = LLM(
-    model=os.environ["MODEL"], language_model_only=True, dtype="bfloat16",
-    max_model_len=1024, max_num_seqs=4, max_num_batched_tokens=1024,
-    gpu_memory_utilization=0.70, num_gpu_blocks_override=128, seed=0,
-    enable_prefix_caching=False, enforce_eager=False,
-    compilation_config={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY",
-                        "cudagraph_capture_sizes": [1, 2, 3, 4]},
+    model=os.environ["MODEL"],
+    language_model_only=True,
+    dtype="bfloat16",
+    max_model_len=1024,
+    max_num_seqs=4,
+    max_num_batched_tokens=1024,
+    gpu_memory_utilization=0.70,
+    num_gpu_blocks_override=128,
+    seed=0,
+    enable_prefix_caching=False,
+    enforce_eager=False,
+    compilation_config={
+        "mode": 0,
+        "cudagraph_mode": "FULL_DECODE_ONLY",
+        "cudagraph_capture_sizes": [1, 2, 3, 4],
+    },
     additional_config={"gdn_prefill_backend": "triton"},
     attention_config={"backend": "FLASH_ATTN"},
 )
-result = llm.chat([{"role": "user", "content": "17 乘 23 等于多少？只回答数字。"}],
-                  sampling_params=SamplingParams(temperature=0, max_tokens=32),
-                  chat_template_kwargs={"enable_thinking": False})
+result = llm.chat(
+    [{"role": "user", "content": "17 乘 23 等于多少？只回答数字。"}],
+    sampling_params=SamplingParams(temperature=0, max_tokens=32),
+    chat_template_kwargs={"enable_thinking": False},
+)
 print(result[0].outputs[0].text)
 ```
 
