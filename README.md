@@ -4,7 +4,7 @@ Experimental operator adapters for Qwen3.8-27B on a single H200. The wheel expos
 `vllm.general_plugins` entry point. vLLM loads it before constructing its own model.
 No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` switch is required.
 
-[H200 results and limitations](REPORT.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
+[H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
 
 ## Scope
 
