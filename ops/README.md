@@ -1,6 +1,6 @@
 # vLLM 0.35.0 与 TileOPs 算子对照
 
-[接入表](../README.md#scope) · [内存布局排查](LAYOUT.md) · [实测](../PROFILE.md) · [模型树](native-tree.txt) · [数据源](contracts.json)
+[接入表](../README.md#scope) · [职责与改动](BOUNDARIES.md) · [内存布局排查](LAYOUT.md) · [实测](../PROFILE.md) · [模型树](native-tree.txt) · [数据源](contracts.json)
 
 C02 到 C46 对应 `TileOPs-vLLM-0.35.0.xlsx` 的「候选清单」原行号。单击类名查看 vLLM 定版源码，单击候选算子查看 TileOPs 原始规格。L、D、A 是原表未单列的线性层、GDN 与分页注意力入口。短横线表示没有接入实验组。未覆盖项记录接口建议，不能据此认定已实现或有提速。
 
