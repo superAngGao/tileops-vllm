@@ -1,6 +1,6 @@
 # GDN 接入复核清单
 
-用于讨论，尚未公开提单。对照 [TileOPs 97dff3e4d](https://github.com/tile-ai/TileOPs/tree/97dff3e4d/src/tileops) 和 [vLLM 0.35.0 的单步递推](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_recurrent.py#L295-L341)。[完整算子表](README.md) · [历史测量口径](LAYOUT.md) · [逐次记录](../bench/layout_audit.json)
+[GDN 层统一 issue 草稿](GDN-issue.md) 将 D02 卷积历史、D01.1 递推状态池、D01.2 输入视图放在一起跟踪。其余条目保留为接入复核记录。尚未公开提单。对照 [TileOPs 97dff3e4d](https://github.com/tile-ai/TileOPs/tree/97dff3e4d/src/tileops) 和 [vLLM 0.35.0 的单步递推](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_recurrent.py#L295-L341)。[完整算子表](README.md) · [历史测量口径](LAYOUT.md) · [逐次记录](../bench/layout_audit.json)
 
 | 项目 | 旧插件 B1 / B4 每层 µs | 问题归属和下一步 |
 |---|---:|---|
@@ -34,7 +34,7 @@ v = v.view(-1, 1, 48, 128)
 g, beta = a.unsqueeze(1), b.unsqueeze(1)
 ```
 
-B4 下 q/k/v 行距均为 10240，实际行宽为 2048/2048/6144。两门行距为 96，行宽各 48。B1 只有一行，即使行距很大也可能已满足连续判定。其他模型的门投影行距可以不同。
+上述紧排 packed 的 B4 隔离测试中，q/k/v 行距均为 10240，实际行宽为 2048/2048/6144。D02 实测原生卷积复用 x，切片继承行距 16384，两种布局都要覆盖。示例的两门行距为 96，行宽各 48。B1 只有一行，即使行距很大也可能已满足连续判定。其他模型的门投影行距可以不同。
 
 [已有 SM90 预填充实现](https://github.com/tile-ai/TileOPs/pull/3193) 给出了判断行内布局和对齐的先例。[Decode 入口](https://github.com/tile-ai/TileOPs/blob/97dff3e4d/src/tileops/_kernels/linear_attention/gdn/decode.py#L144-L174) 仍同时整理五个输入。单步 `[B,1,...]` 应检查第 0 维行距，不能直接照搬预填充 `[1,T,...]` 的第 1 维。原始门与已变换门的含义也要保留。只传实际步长和切片地址，暂不要求新的 packed QKV 公共接口。
 
