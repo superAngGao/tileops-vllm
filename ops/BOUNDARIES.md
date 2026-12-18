@@ -53,7 +53,7 @@ H200、vLLM 0.35.0、Qwen3.8-27B 纯文本 BF16 TP1。下表是旧适配器 B4 �
 
 | 清单项 | 结论和准入条件 |
 |---|---|
-| D02、相邻的卷积预填充 | [两条路径](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/mamba.yaml#L125-L197) 的可写卷积历史都要求连续。[更新入口](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/mamba/causal_conv1d.py#L252-L269) 还会整理当前 x。先记录转置后槽、通道、时间三维步长。若确实不兼容，扩展规格与读写内核，保留 `conv_state_indices`、接受长度和填充约定。不要把卷积历史交给 D01，当前保持原生 |
+| D02、相邻的卷积预填充 | [两条路径](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/manifest/spec/mamba.yaml#L125-L197) 的可写卷积历史都要求连续。[更新入口](https://github.com/tile-ai/TileOPs/blob/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767/src/tileops/_ops/mamba/causal_conv1d.py#L252-L269) 还会整理当前 x。[27B 实测](GDN.md#d02-卷积历史由卷积更新) 历史步长为 (1703936, 1, 10240)，更新内核的 view 无法合并后两维。纯预填充命中原生融合卷积。若接入单步更新，需要支持历史和 x 的实际步长，保留 `conv_state_indices`、接受长度和填充约定。不要把卷积历史交给 D01，当前保持原生 |
 | C26 GDN prefill | [vLLM 在 OOT 调用外](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2325-L2346) 已经提取和写回批内状态。[适配器](../tileops_vllm/adapters.py#L137-L160) 主要核对门从 FP32 降精度和偏移转 int64。若原本就是 int64 不算复制。优先解决门精度并接续解码校验，不能在这个入口消除外层搬运 |
 | L01–L06，L07、L08 | [连续性守卫](../tileops_vllm/adapters.py#L65-L88) 已限制 BF16 路径。旧回放中 L01–L06 未发现新增独立复制。保持 `trans_b=True`，不改权重。L07 小投影、L08 词表头另测，未沿用前六项结果 |
 | C02–C11、C24、C29–C32、C34 | [已接入的激活和归一化](../tileops_vllm/pointwise.py) 对布局有守卫，校验用 clone 不计入正常推理。C29 若需要交换两半，优先让内核选择 gate 侧，避免 `cat`。其余先解决公式、残差、分片、通信或融合边界，暂无整池问题证据 |
