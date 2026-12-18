@@ -4,6 +4,8 @@
 
 检查对象是七个接入组、相邻的原生算子和容易搬运整池数据的候选项。H200 数字来自原版 TileOPs `a90052913` 的历史 trace。与上游 [97dff3e4](https://github.com/tile-ai/TileOPs/commit/97dff3e4d7a7ba5880352adbd2ecdb1e7e951767) 比对后，下文引用的实现及规格没有变化。没有把实验补丁的效果计入原版数据。
 
+[GDN 逐项复核清单](GDN.md)
+
 ## D01 最值得先处理
 
 [vLLM 的原生 decode](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2659-L2703) 直接把卷积后的 packed QKV、a、b、状态池、槽号和输出缓冲交给一次递推调用。TileOPs 已有 `state_indices`，但[共享 Op](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/_ops/linear_attention/_delta_rule.py#L44-L92) 对非连续 `initial_state` 做连续化，若返回的池与原池不同，还会整池写回。每槽数据为 48 × 128 × 128 个 FP32 元素，即 3 MiB。实测槽距 851,968 个元素，紧密存放只需 786,432 个。传入 P 个带填充的槽时，临时副本为 3P MiB，回写也覆盖 P 个槽。此处按源码推导，未拿整池直传的成本代替实测。
@@ -18,7 +20,9 @@
 | 上述三项合并 | 11.36 | 30.50 |
 | 5 个 token 视图打包 | 0 | 9.40 |
 | 带类型转换的复制 | 1.47 | 1.48 |
-| 填充判断、输出掩码与输出复制 | 5.47 | 6.34 |
+| 填充判断和输出掩码 | 4.52 | 5.27 |
+| 最后一次输出复制 | 0.95 | 1.06 |
+| 上述两项合并 | 5.47 | 6.34 |
 | TileOPs 核心递推 | 2.71 | 5.63 |
 | 旧适配器完整路径 | 21.03 | 53.37 |
 | vLLM 原生完整递推 | 3.33 | 7.58 |

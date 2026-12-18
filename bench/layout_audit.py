@@ -38,6 +38,9 @@ def decode(group, batch):
         "state_total": busy([group[0], group[-5], group[-2]]),
         "cast": busy([group[1]]),
         "token_packing": busy(group[2:-7]) if copies else 0,
+        # Keep the last copy separate from the predicate, fill and output where.
+        "padding_and_output_mask": busy([group[-6], group[-4], group[-3]]),
+        "output_copy": busy(group[-1:]),
         "mask_and_output": busy([group[-6], group[-4], group[-3], group[-1]]),
         "core": busy([group[-7]]),
         "other": busy(group) - busy([group[-7]]),
