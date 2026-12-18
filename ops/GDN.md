@@ -9,7 +9,7 @@
 | D01.3 填充判断及输出掩码 | 4.52 / 5.27 | 先查插件。vLLM 的 packed decode 在槽号 ≤0 时输出零并跳过更新，TileOPs 允许有效槽 0，-1 跳过但不保证输出零。只在适配边界转换，不能全局改 0 的语义。核对图补齐、批内无效槽和尾部无效行的区别 |
 | D01.4 输出缓冲，留到最后 | 0.95 / 1.06 | 插件最后一次写到 `core_attn_out`。主仓有标准 `buffer: out` 机制，GDN 多分支契约最后讨论。不能将掩码开销全算在复制上 |
 | D01.5 类型转换 | 1.47 / 1.48 | 插件对 `A_log`、`dt_bias` 调用 `.float()`。[规格](https://github.com/tile-ai/TileOPs/blob/97dff3e4d/src/tileops/manifest/spec/linear_attention.yaml#L101-L116) 要求 FP32。已核实只有 `dt_bias` 从 BF16 转为 FP32。建议插件在加载后准备一次，重载后刷新 |
-| C26 预填充 | 另测 | [接入处](../tileops_vllm/adapters.py#L137-L161) 将 FP32 门降至 BF16。旧 eager 8 条有 1 条分歧，尚不能归因。固定输入比较原生、原生加门舍入、TileOPs 相同舍入与 FP32 门候选，检查末态和后续解码。vLLM 在该入口外管理批内状态 |
+| C26 预填充 | 仅测数值 | 原生舍入两个门仍为 8/8。只切换每层输出就能复现短诗第 5 个 token 分歧，只切换末状态未复现。默认保留原生，详见下文 |
 | D02 卷积 | 未计入 | 保留原生。确认实际槽距、通道步长、槽号及更新次数后再评估替换。任何整段回退必须在卷积写入前决定 |
 
 以上数值为旧版 Qwen3.8-27B BF16 TP1 在 H200 上的 CUDA Graph 记录，按回放对 48 层取平均，再对 5 次回放取中位数。B4 旧路径 53.37 µs，包括在提取后的紧排状态上计算的 5.63 µs。原生为 7.58 µs。分项独立取中位数，不能以减法预测新实现耗时。测试未分开记录每个 Python 参数名。
@@ -78,3 +78,35 @@ vLLM 0.35.0、Qwen3.8-27B BF16 TP1，H200。加载真实权重后，用 `LLM.app
 [参数构造](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L834-L845) 中两者 dtype 的来源不同。[vLLM 原生内核](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_recurrent.py#L323-L330) 在加载参数后转 FP32。[插件](../tileops_vllm/adapters.py#L252-L253) 在调用 TileOPs 前转换，符合当前规格。旧 B1/B4 各 5 次回放、每次 48 层，每个递推区间均有一个带 LoadWithCast 的复制。独立对照取第一层两参数相加、写入同一目标，逐次转换与预先转换后复用的数值完全一致，5 次回放分别为 15 和 10 个节点，差异为每次一个类型转换节点。没有测量整机收益。
 
 建议优先在插件完成。权重加载、分片与设备放置完成后，捕获前生成每层独立的非持久 FP32 缓冲，保留原参数。48 层共 9216 字节有效载荷。权重重载时按原地址刷新，设备、布局或地址变化时重新检查图的有效性。不要在模型构造时缓存尚未加载的初值。不影响每个 token 都变化的 g 和 beta，C26 另查。
+
+## C26 预填充的门精度与吐词分歧
+
+vLLM 0.35.0 的 Triton 路径在 [fused_post_conv_prep](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py#L149-L164) 计算对数衰减 g 和更新强度 beta，两个结果均为 FP32。它们随 token 变化，无法像 dt_bias 一样预先缓存。[TileOPs 规格](https://github.com/tile-ai/TileOPs/blob/97dff3e4d/src/tileops/manifest/spec/linear_attention.yaml#L101-L113) 将两者与 QKV 绑定到同一 dtype，所以 [旧适配器](../tileops_vllm/adapters.py#L147-L158) 在这里做 BF16 舍入。[状态提取与写回](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2325-L2346) 由调用方负责。
+
+H200，Qwen3.8-27B BF16 TP1，eager，禁用前缀缓存。[8 条提示](../bench/run.py#L9-L18) 分两批，每批 4 条。固定原生轨迹，逐层复用相同输入，分别克隆初始状态，统计 2 × 48 次调用相对于原生结果的相对 L2 中位数。另让每种方案独立生成最多 12 个 token，保持 Decode 原生，按整条生成前缀比较。门舍入对照将 FP32 转 BF16 再转回 FP32，保留 vLLM 原有的内核与输入类型。
+
+| Prefill 变体 | 输出 | 末状态 | 前缀一致 |
+|---|---:|---:|---:|
+| 原生仅舍入 g | 0.001217 | 0.000955 | 8/8 |
+| 原生仅舍入 beta | 0.002991 | 0.002853 | 8/8 |
+| 原生同时舍入两者 | 0.003056 | 0.002921 | 8/8 |
+| 主仓快照及旧实验版，BF16 门 | 0.003702 | 0.003036 | 7/8 |
+| 旧实验版 TileOPs，FP32 门 | 0.003923 | 0.003368 | 7/8 |
+
+两种实验路径均在短诗第 5 个 token 分歧。实验版的 FP32 门可能改变内核选择，不能用这两行相减来衡量门精度的独立贡献。
+
+### 分开替换每层的返回值
+
+用未修改的 97dff3e4d 复测。每层分别用同一份当前输入调用两个实现，选取各自返回值组合，后续层按组合后的实际结果继续执行。下表记录短诗第 5 个 token 的 logprob 差（96663 减 96432），前 4 个 token 一致。
+
+| 输出 y | 末状态 | 差值 | 选中 token | 前缀一致 |
+|---|---|---:|---:|---:|
+| vLLM | vLLM | +0.250 | 96663 | 8/8 |
+| vLLM，两门舍入 | vLLM，两门舍入 | +0.250 | 96663 | 8/8 |
+| TileOPs | TileOPs | 0.000 | 96432 | 7/8 |
+| TileOPs | vLLM | 0.000 | 96432 | 7/8 |
+| vLLM | TileOPs | +0.125 | 96663 | 8/8 |
+
+本例中只替换每层输出就能复现分歧。只替换每层末状态也会缩小候选差距。上游隐藏状态随输出改变，混合路径中原生内核计算的末状态也可能与全原生轨迹不同。相同舍入输入下对比 TileOPs 与原生，输出和末状态的相对 L2 中位数仍为 0.003592、0.002881。现有证据无法判定哪个实现更准确，或具体在哪一步引入差异。
+
+建议插件默认保留原生 Prefill。对需要替换的场景，优先用固定输入和高精度递推参考核对每层输出，单独验证末状态。首批 cu_seqlens 为 int32，调用时转 int64，属于另一项适配开销。以上为数值核对，未测吞吐。
