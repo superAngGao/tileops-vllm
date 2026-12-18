@@ -25,7 +25,7 @@ def render():
     lines = [
         "# vLLM 0.35.0 与 TileOPs 算子对照",
         "",
-        "[接入表](../README.md#scope) · [实测](../CONTRACTS.md) · [模型树](native-tree.txt) · [数据源](contracts.json)",
+        "[接入表](../README.md#scope) · [内存布局排查](LAYOUT.md) · [实测](../PROFILE.md) · [模型树](native-tree.txt) · [数据源](contracts.json)",
         "",
         (
             "C02 到 C46 对应 `TileOPs-vLLM-0.35.0.xlsx` 的「候选清单」原行号。"

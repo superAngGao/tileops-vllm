@@ -1,6 +1,6 @@
 # vLLM 0.35.0 与 TileOPs 算子对照
 
-[接入表](../README.md#scope) · [实测](../CONTRACTS.md) · [模型树](native-tree.txt) · [数据源](contracts.json)
+[接入表](../README.md#scope) · [内存布局排查](LAYOUT.md) · [实测](../PROFILE.md) · [模型树](native-tree.txt) · [数据源](contracts.json)
 
 C02 到 C46 对应 `TileOPs-vLLM-0.35.0.xlsx` 的「候选清单」原行号。单击类名查看 vLLM 定版源码，单击候选算子查看 TileOPs 原始规格。L、D、A 是原表未单列的线性层、GDN 与分页注意力入口。短横线表示没有接入实验组。未覆盖项记录接口建议，不能据此认定已实现或有提速。
 
@@ -24,8 +24,8 @@ C02 到 C46 对应 `TileOPs-vLLM-0.35.0.xlsx` 的「候选清单」原行号。�
 | L06 | proj<br>模型热路径 | [`RowParallelLinear.o_proj`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py) | GEMMFwdOp | 复用未量化乘法，保留加载器、切分和通信 | trans_b=True，W[N,K]=5120 × 6144，无 bias，无权重重排 | 记录形状和捕获。L04、L06 共用同一计数键 |
 | D01 | decode<br>模型热路径 | [`QwenGatedDeltaNetAttention._forward_core_decode_non_spec`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py) | GDNFwdOp | 跳过状态 gather、where 和 scatter。仅在卷积前决定回退 | initial_state=[P,48,128,128] FP32，槽距 851968。复用 int32 state_indices，0 转 -1，按 pitch 编译 | 核对别名、空槽、尾部填充、更新后状态和 graph 命中 |
 | A01 | gqa<br>模型热路径 | [`FlashAttentionImpl.forward`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/flash_attn.py) | GQAPagedFwdOp | 按物理页号读交错 KV，覆盖 BS1、varlen 和 WS 内核。保留原生写入 | BF16 页 [P,4,832,512]，K/V 视图步长 (1703936,2048,512,1)，沿用 block_table 与 seq_lens | 乱序页、跨页、部分尾页、原缓存无改写、B1/B4 |
-| A02 | —<br>保留原生 | [`FlashAttentionImpl.do_kv_cache_update`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/flash_attn.py) | PagedKVCacheWriteFwdOp | 保留原生写缓存，读路径收益不可归到写入 | 需核对 slot_mapping 和 512 通道交错布局 | 核对原地写和 padding |
-| D02 | —<br>保留原生 | [`causal_conv1d_update`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py) | 待对齐 | 保留卷积及缓存更新，禁止失败后重复执行 | 沿用 conv_state_indices、卷积权重、activation | 卷积前检查 fallback，确认每步只更新一次 |
+| A02 | —<br>保留原生 | [`FlashAttentionImpl.do_kv_cache_update`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/flash_attn.py) | PagedKVCacheWriteFwdOp | 保留原生写缓存，读路径收益不可归到写入 | slot_mapping 和交错布局。目标 K/V 要求连续且原地更新，不能只写临时副本 | 核对原地写和 padding |
+| D02 | —<br>保留原生 | [`causal_conv1d_update`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py) | [CausalConv1dUpdateFwdOp](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/mamba.yaml#L197) | 保留卷积及缓存更新，禁止失败后重复执行 | conv_state 要求连续且原地更新，核对槽距、通道步长与 conv_state_indices 的填充约定 | 卷积前检查 fallback，确认每步只更新一次 |
 | L07 | —<br>保留原生 | [`MergedColumnParallelLinear.in_proj_ba`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py) | GEMMFwdOp | 小 N 不在当前白名单 | W[96,5120]，需独立选择小 N 内核 | 单独测小 N 延迟 |
 | L08 | —<br>保留原生 | [`ParallelLMHead`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/vocab_parallel_embedding.py) | GEMMFwdOp | 保留词表投影、logits 处理和采样 | W[248320,5120]，需核对 padding 与 logits 精度 | 核对词表范围和生成顺序 |
 

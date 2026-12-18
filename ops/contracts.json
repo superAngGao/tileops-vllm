@@ -789,7 +789,7 @@
     "config": "",
     "tileops": "PagedKVCacheWriteFwdOp",
     "function": "保留原生写缓存，读路径收益不可归到写入",
-    "parameters": "需核对 slot_mapping 和 512 通道交错布局",
+    "parameters": "slot_mapping 和交错布局。目标 K/V 要求连续且原地更新，不能只写临时副本",
     "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/flash_attn.py",
     "check": "核对原地写和 padding",
     "specs": []
@@ -800,12 +800,14 @@
     "scope": "保留原生",
     "hook": "causal_conv1d_update",
     "config": "",
-    "tileops": "待对齐",
+    "tileops": "CausalConv1dUpdateFwdOp",
     "function": "保留卷积及缓存更新，禁止失败后重复执行",
-    "parameters": "沿用 conv_state_indices、卷积权重、activation",
+    "parameters": "conv_state 要求连续且原地更新，核对槽距、通道步长与 conv_state_indices 的填充约定",
     "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py",
     "check": "卷积前检查 fallback，确认每步只更新一次",
-    "specs": []
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/mamba.yaml#L197"
+    ]
   },
   {
     "id": "L07",
