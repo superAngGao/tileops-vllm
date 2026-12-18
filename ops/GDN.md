@@ -7,8 +7,8 @@
 | D01.1 状态池槽距，已记录 | 11.36 / 30.50 | 主仓性能候选。旧插件为活跃槽提取、掩码、散写。主仓直接收带填充的池时还有整池复制与回写，二者不可叠加。优先处理单步、非推测、按槽更新的 GDN Decode |
 | D01.2 五个输入视图，待讨论 | 0 / 9.40 | 主仓性能候选。卷积结果和门投影的切片在 decode 入口被打包。保留现有参数，先支持行内紧排、行间有间隔的视图 |
 | D01.3 填充判断及输出掩码 | 4.52 / 5.27 | 先查插件。vLLM 的 packed decode 在槽号 ≤0 时输出零并跳过更新，TileOPs 允许有效槽 0，-1 跳过但不保证输出零。只在适配边界转换，不能全局改 0 的语义。核对图补齐、批内无效槽和尾部无效行的区别 |
-| D01.4 输出缓冲 | 0.95 / 1.06 | 插件最后一次写到 `core_attn_out`。核实是否有可复用的输出接口，再决定是否申请可选 `out`。不能将掩码开销全算在复制上 |
-| D01.5 类型转换 | 1.47 / 1.48 | 插件对 `A_log`、`dt_bias` 调用 `.float()`。[规格](https://github.com/tile-ai/TileOPs/blob/97dff3e4d/src/tileops/manifest/spec/linear_attention.yaml#L101-L116) 要求 FP32。记录实参 dtype 后才能定位那一次转换。静态参数可考虑加载后准备并随重载刷新 |
+| D01.4 输出缓冲，留到最后 | 0.95 / 1.06 | 插件最后一次写到 `core_attn_out`。主仓有标准 `buffer: out` 机制，GDN 多分支契约最后讨论。不能将掩码开销全算在复制上 |
+| D01.5 类型转换 | 1.47 / 1.48 | 插件对 `A_log`、`dt_bias` 调用 `.float()`。[规格](https://github.com/tile-ai/TileOPs/blob/97dff3e4d/src/tileops/manifest/spec/linear_attention.yaml#L101-L116) 要求 FP32。已核实只有 `dt_bias` 从 BF16 转为 FP32。建议插件在加载后准备一次，重载后刷新 |
 | C26 预填充 | 另测 | [接入处](../tileops_vllm/adapters.py#L137-L161) 将 FP32 门降至 BF16。旧 eager 8 条有 1 条分歧，尚不能归因。固定输入比较原生、原生加门舍入、TileOPs 相同舍入与 FP32 门候选，检查末态和后续解码。vLLM 在该入口外管理批内状态 |
 | D02 卷积 | 未计入 | 保留原生。确认实际槽距、通道步长、槽号及更新次数后再评估替换。任何整段回退必须在卷积写入前决定 |
 
@@ -65,3 +65,16 @@ B1 主仓紧排池、切片输入为 2.752 µs，1 个节点。B4 即便池紧�
 **先改插件的候选**　原先 `where` 生成临时张量后再复制到输出。可以预备同设备、同 dtype 的标量零张量 `zero`，让 `torch.where(valid.view(n,1,1), y[:,0], zero, out=core_attn_out[:n])` 一次写入。只在输出形状、dtype、别名和推理条件满足时使用，保留对槽号和状态的保护。H200 隔离试验中，5 次全有效 B4 回放的递推后 GPU 节点时长之和中位数为 6.240 → 4.384 µs，整张小图 8 → 6 个节点。时间不含递推前的槽号转换，尚未在模型中加入此改动。
 
 **主仓讨论点**　若希望只在递推时处理填充，可评估让单步 pooled decode 在 -1 时明确定义输出为零。需要同步明确规格和参考实现，检查紧排、带槽距、混合及全填充输入。不要更改 0 的含义，也不要自动扩展到推测解码、KDA 或 Prefill。
+
+## D01.5 只有 dt_bias 发生逐层类型转换
+
+vLLM 0.35.0、Qwen3.8-27B BF16 TP1，H200。加载真实权重后，用 `LLM.apply_model` 遍历全部 48 层，在每层比较 `p.data_ptr()` 和 `p.detach().float().data_ptr()`。本次参数探针使用 eager 引擎，另对取出的参数做独立的 CUDA Graph 检查。
+
+| 参数 | 加载后 dtype 和形状 | 转换后共享地址 | 结论 |
+|---|---|---:|---|
+| A_log | FP32 [48] | 48/48 | 不产生额外复制 |
+| dt_bias | BF16 [48] | 0/48 | 每次调用产生新的 FP32 结果 |
+
+[参数构造](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L834-L845) 中两者 dtype 的来源不同。[vLLM 原生内核](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_recurrent.py#L323-L330) 在加载参数后转 FP32。[插件](../tileops_vllm/adapters.py#L252-L253) 在调用 TileOPs 前转换，符合当前规格。旧 B1/B4 各 5 次回放、每次 48 层，每个递推区间均有一个带 LoadWithCast 的复制。独立对照取第一层两参数相加、写入同一目标，逐次转换与预先转换后复用的数值完全一致，5 次回放分别为 15 和 10 个节点，差异为每次一个类型转换节点。没有测量整机收益。
+
+建议优先在插件完成。权重加载、分片与设备放置完成后，捕获前生成每层独立的非持久 FP32 缓冲，保留原参数。48 层共 9216 字节有效载荷。权重重载时按原地址刷新，设备、布局或地址变化时重新检查图的有效性。不要在模型构造时缓存尚未加载的初值。不影响每个 token 都变化的 g 和 beta，C26 另查。
