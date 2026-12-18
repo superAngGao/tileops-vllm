@@ -62,7 +62,6 @@ def prefill():
 
 def attention():
     op = GQAPagedFwdOp(is_causal=True, sm_scale=0.0625)
-    assert op.supports_interleaved_kv
     pages = rand(6, 832, 4, 512)
     saved = pages.clone()
     k, v = pages.chunk(2, -1)

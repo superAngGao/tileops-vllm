@@ -16,6 +16,24 @@ def reader(scale):
     return GQAPagedFwdOp(is_causal=True, sm_scale=scale)
 
 
+def _direct_kv_layout(cache):
+    """Check the interleaved BF16 view before TileOPs could pack the whole pool."""
+    # vLLM presents [page, head, token, K|V]. K and V share the same strides.
+    pages, heads, tokens, width = cache.shape
+    pitch, head, row, channel = cache.stride()
+    return (
+        pages > 0
+        and tokens > 0
+        and channel == 1
+        and head >= width
+        and row >= heads * head
+        and pitch >= tokens * row
+        and pitch % row == 0
+        and head % 8 == row % 8 == 0
+        and cache.data_ptr() % 16 == 0
+    )
+
+
 class TileAttentionBackend(FlashAttentionBackend):
     @staticmethod
     def get_impl_cls():
@@ -64,31 +82,16 @@ class TileAttention(FlashAttentionImpl):
             or kv_cache.shape[1] != 4
             or kv_cache.shape[-1] != 512
             or torch.is_grad_enabled()
+            or not _direct_kv_layout(kv_cache)
         ):
             return fallback()
         n = m.num_actual_tokens
-        # Only gather the pages addressable in this batch, never the full KV pool.
-        table = m.block_table
-        if getattr(reader(self.scale), "supports_interleaved_kv", False) and kv_cache.stride() == (
-            kv_cache.size(2) * 2048,
-            512,
-            2048,
-            1,
-        ):
-            # Preserve physical page IDs. The table may contain stale IDs after seq_lens.
-            pages, local = kv_cache.transpose(1, 2), table
-        else:
-            width = table.shape[1]
-            ids = table.flatten().clamp(0, kv_cache.shape[0] - 1)
-            pages = kv_cache.index_select(0, ids).transpose(1, 2)
-            local = torch.arange(ids.numel(), device=query.device, dtype=torch.int32).view(
-                -1, width
-            )
-        k, v = pages.chunk(2, dim=-1)
+        # Both views keep the original physical page IDs, including gaps between pages.
+        k, v = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
         if runtime.probing:
             runtime.mark("gqa", n)
-            runtime.mark("physical" if local is table else "gathered", n)
-        y = reader(self.scale)(query[:n].contiguous(), k, v, local, m.seq_lens, m.query_start_loc)
+            runtime.mark("physical", n)
+        y = reader(self.scale)(query[:n], k, v, m.block_table, m.seq_lens, m.query_start_loc)
         if runtime.checking:
             runtime.compare(
                 "gqa/decode" if m.max_query_len == 1 else "gqa/prefill", y, lambda: fallback()[:n]

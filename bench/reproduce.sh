@@ -11,12 +11,14 @@ dest=$(realpath -m "${1:?new output directory}")
 mkdir "$dest"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-rev=a9005291323f93374b4e3fd85eeec63ebd44fff7
+rev=a8c7e9ac391ac448aaa05ae2ce3baec8f03d3f78
 git clone --quiet --local --no-checkout "$TILEOPS_SRC" "$scratch/tileops"
 export TILEOPS_SRC="$scratch/tileops"
 git -C "$TILEOPS_SRC" -c core.autocrlf=false checkout --quiet --detach "$rev"
 mkdir "$scratch/old"
 git archive e723db12c65c78f316ccc62f34fa2b1dda18def4 | tar -x -C "$scratch/old"
+# Use the same upstream revision and launcher for both adapter versions.
+cp bench/container.sh "$scratch/old/bench/container.sh"
 args=(--graph --repeat 7)
 full=gemm+proj+gqa+gdn+decode
 bash bench/container.sh "$dest/base" native "${args[@]}"

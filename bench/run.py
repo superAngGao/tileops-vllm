@@ -150,6 +150,11 @@ def run():
             if plugin:
                 out["captured"] = dict(runtime.captured)
                 print("CAPTURED", out["captured"], flush=True)
+                if "gqa" in mode.split("+"):
+                    for size in range(1, 5):
+                        calls = runtime.captured[f"gqa/{size}"]
+                        if not calls or runtime.captured[f"physical/{size}"] != calls:
+                            raise RuntimeError(f"Physical GQA pages not verified for B{size}")
         if plugin:
             out["coverage"] = llm.collective_rpc(control, args=(mode, False))[0]
         path = args.dest / (mode + ".json")

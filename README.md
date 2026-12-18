@@ -6,7 +6,7 @@ No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` swi
 
 [H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
 
-[Operator map and proposed changes](ops/README.md) · [Layout risks and recommended changes](ops/BOUNDARIES.md) · [TileOPs patch](patches/tileops.patch)
+[Operator map and proposed changes](ops/README.md) · [Layout risks and recommended changes](ops/BOUNDARIES.md) · [Optional GDN patch](patches/tileops.patch)
 
 ## Scope
 
@@ -23,24 +23,30 @@ have not been validated.
 | `proj` | MergedColumnParallelLinear, QKVParallelLinear and RowParallelLinear OOT | GDN QKVZ, GQA QKV and both output projections | L03, L04, L05, L06 |
 | `gdn` | ChunkGatedDeltaRule OOT | Packed prefill. The patch accepts FP32 gates | C26 |
 | `decode` | QwenGatedDeltaNetAttention OOT | Packed non-speculative recurrence. The patch updates padded state in place | D01 |
-| `gqa` | CUSTOM backend extending FlashAttention | The patch reads interleaved pages with physical IDs | A01 |
+| `gqa` | CUSTOM backend extending FlashAttention | Upstream TileOPs reads physical pages directly | A01 |
 | `silu` | SiluAndMul OOT | Opt-in SwiGLU probe | C02 |
 | `norm` | GemmaRMSNorm OOT | Opt-in zero-centered RMSNorm probe | C11 |
 
 The linear adapters wrap the unquantized method on individual layers and leave the
 native weight loader in place. Unsupported calls take the saved implementation. We
 never retry an operation after mutating the convolution or recurrent cache. Kernel
-errors surface to the caller. Without the optional TileOPs patch, paged GQA gathers referenced pages and
-materializes contiguous K/V. Decode copies recurrent state for each active slot.
-Both are measurable costs. The patched checkout is detected by capability flags.
-Without it, the original prefill path rounds FP32 gates to BF16.
-Use the new pointwise groups only via `select` before model construction. The attention adapter requires the CUSTOM slot to be free.
+errors surface to the caller. Without the optional GDN patch, decode copies active states and prefill rounds FP32 gates to BF16. Select the pointwise probes before model construction.
+
+### Paged GQA
+
+Use TileOPs with [#3417](https://github.com/tile-ai/TileOPs/pull/3417) merged.
+Older builds can silently pack the entire KV pool. The adapter only changes reads.
+vLLM still allocates pages and writes K/V through FlashAttention. For the supported
+BF16 layout, transposing and splitting the cache produces two views. The reader
+receives vLLM's original block table, including nonconsecutive physical IDs.
+Unsupported layouts fall back to FlashAttention before invoking TileOPs.
+The CUSTOM backend slot must be free. The original REPORT and PROFILE predate this change.
 
 ## Environment and installation
 
 The tested stack is Linux x86-64, Python 3.12, driver 610.57.04,
 PyTorch 2.14.0+cu132, TileLang 0.1.16, vLLM 0.35.0, and TileOPs commit
-`a9005291323f93374b4e3fd85eeec63ebd44fff7`.
+`a8c7e9ac391ac448aaa05ae2ce3baec8f03d3f78` for direct GQA.
 The benchmark uses the TileOPs CI image and overlays the pinned vLLM wheel with
 `--no-deps`. This keeps the native and plugin stacks identical. Its preinstalled
 dependencies differ from vLLM's declared pins, including TileLang. A clean
@@ -50,7 +56,7 @@ environment and install TileOPs separately. The wheel does not bundle the kernel
 ```bash
 # Inside an environment with the tested vLLM and TileOPs runtime
 python -m pip wheel --no-deps --no-build-isolation . -w dist
-python -m pip install --no-deps dist/tileops_vllm-0.1.0.dev1-py3-none-any.whl
+python -m pip install --no-deps dist/tileops_vllm-0.1.0.dev2+contracts-py3-none-any.whl
 python -c "import tileops, vllm, tileops_vllm; print(vllm.__version__)"
 ```
 
@@ -95,7 +101,10 @@ result = llm.chat(
 print(result[0].outputs[0].text)
 ```
 
-For GQA, include `"gqa"` in `select` and set the attention backend to `"CUSTOM"`.
+For GQA alone, use `select("gqa")` before constructing the engine and pass
+`attention_config={"backend": "CUSTOM"}` to `LLM`. For a combined run, use
+`select("gemm", "proj", "gqa")`. Check that the graph capture counters
+`physical/N` and `gqa/N` match for each captured batch size N.
 For eager, set `enforce_eager=True` and remove `compilation_config`.
 A regular import alone does not register the OOT classes. The general plugin entry
 point handles registration. An unsupported version or missing TileOPs can leave
