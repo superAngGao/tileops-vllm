@@ -66,12 +66,16 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("native", type=Path)
     p.add_argument("attention", type=Path)
-    p.add_argument("linear", type=Path)
+    p.add_argument("linear", type=Path, nargs="?")
+    p.add_argument("--long", action="store_true")
     args = p.parse_args()
     result = {}
-    for batch in (1, 4):
+    for batch in (1,) if args.long else (1, 4):
         group = {}
-        for tag, path in vars(args).items():
+        for tag in ("native", "attention", "linear"):
+            path = getattr(args, tag)
+            if path is None:
+                continue
             ids = json.loads((path / f"ids-{batch}.json").read_text())
             if tag == "native":
                 ref = ids
@@ -82,7 +86,7 @@ def main():
                     json.loads((path / f"nodes-{batch}-{step}.json").read_text()),
                     tag == "attention",
                 )
-                for step in (4, 11, 18, 25, 30)
+                for step in ((0, 4, 11, 18, 25, 30) if args.long else (4, 11, 18, 25, 30))
             ]
 
             def median(series):

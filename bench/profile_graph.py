@@ -1,7 +1,7 @@
 """Profile individual CUDA Graph replays of an already-warm vLLM engine with TileOPs CUPTI."""
 
+import argparse
 import json
-import sys
 from importlib.metadata import entry_points
 from pathlib import Path
 
@@ -10,7 +10,17 @@ from tileops._utils import cupti
 from vllm import LLM, SamplingParams, envs
 from vllm.v1.worker.gpu.cudagraph_utils import CudaGraphManager
 
-model, out, mode = sys.argv[1:4]
+parser = argparse.ArgumentParser()
+parser.add_argument("model")
+parser.add_argument("out")
+parser.add_argument("mode", choices=["native", "gemm+proj", "gqa+decode"])
+parser.add_argument(
+    "--long", action="store_true", help="4096 prompt tokens, B1 only, include first decode"
+)
+args = parser.parse_args()
+model, out, mode = args.model, args.out, args.mode
+length = 4096 if args.long else 128
+sample_steps = (0, 4, 11, 18, 25, 30) if args.long else (4, 11, 18, 25, 30)
 dest = Path(out)
 dest.mkdir(parents=True, exist_ok=True)
 if envs.VLLM_ENABLE_V1_MULTIPROCESSING:
@@ -29,7 +39,7 @@ def prof(self, desc):
         return orig(self, desc)
     idx = len(steps)
     steps.append(desc.num_tokens)
-    if idx not in (4, 11, 18, 25, 30):
+    if idx not in sample_steps:
         return orig(self, desc)
     torch.cuda.synchronize()
     trace = cupti.collect_repeats(lambda i: orig(self, desc), 1, lambda i: None)
@@ -60,9 +70,9 @@ engine = LLM(
     dtype="bfloat16",
     language_model_only=True,
     seed=0,
-    max_model_len=1024,
+    max_model_len=4128 if args.long else 1024,
     max_num_seqs=4,
-    max_num_batched_tokens=1024,
+    max_num_batched_tokens=4096 if args.long else 1024,
     gpu_memory_utilization=0.7,
     enable_prefix_caching=False,
     num_gpu_blocks_override=128,
@@ -78,8 +88,8 @@ engine = LLM(
 if mode != "native":
     runtime.probing = False
     print("CAPTURED", runtime.captured, flush=True)
-for n in [1, 4]:
-    prompts = [{"prompt_token_ids": [100 + (i + j) % 300 for j in range(128)]} for i in range(n)]
+for n in [1] if args.long else [1, 4]:
+    prompts = [{"prompt_token_ids": [100 + (i + j) % 300 for j in range(length)]} for i in range(n)]
     params = SamplingParams(temperature=0, max_tokens=32, ignore_eos=True)
 
     def generate(prompts=prompts, params=params):

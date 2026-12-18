@@ -78,3 +78,37 @@ python bench/profile_graph.py "$MODEL" results/attn-trace gqa+decode
 python bench/profile_graph.py "$MODEL" results/linear-trace gemm+proj
 python bench/profile_summary.py results/native-trace results/attn-trace results/linear-trace
 ```
+
+## Adapter review
+
+* [GQA](tileops_vllm/attention.py#L69-L85) gathers the entire rectangular block table,
+  including unused columns. The kernel wrapper then makes K and V contiguous.
+  A longer maximum context can increase traffic even on a short request. Clamping an invalid
+  live block ID could silently substitute an unrelated page. Validate live entries separately
+  from padding in diagnostic runs. See the [single-pass experiment](https://github.com/superAngGao/tileops-vllm/blob/experiment/gqa-pack/PACK.md).
+* [GDN decode](tileops_vllm/adapters.py#L222-L263) gathers a 3 MiB state per active sequence per layer,
+  then masks and scatters the result. That is a 12 MiB state for B4, before accounting for
+  intermediate copies. The logical pool row includes padding. A direct kernel needs the true row stride,
+  FP32 state, active slot IDs and a guarantee that slot zero is never written. The current code
+  scatters the old value back for padded slots. Avoid re-running convolution on failure.
+* [GDN prefill](tileops_vllm/adapters.py#L138-L157) casts FP32 gate tensors to match BF16 queries.
+  The [native producer](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py#L216-L220)
+  deliberately allocates both gates in FP32. The single changed poem does not isolate casting
+  from differences in the reduction. Compare native, native with rounded gates, and TileOPs on
+  the same hidden states before enabling this by default.
+* [Linear routing](tileops_vllm/adapters.py#L54-L95) uses shape and dtype checks but has no
+  measured crossover by token count. The [default](tileops_vllm/runtime.py#L5) enables MLP
+  GEMM alone even under eager. Single-request graph gains were measured for GEMM plus
+  projections. These configurations should be evaluated separately.
+* [Registration](tileops_vllm/__init__.py#L26-L49) and selection depend on process-local state.
+  Changing that state after capture cannot change a recorded graph. GQA has separate guards
+  and a shared CUSTOM backend slot. Before serving, resolve each engine's policy before capture,
+  check backend ownership and verify actual coverage. [Sample comparison](tileops_vllm/runtime.py#L21-L40)
+  checks finiteness and records the first sample per key. It currently has no numerical acceptance
+  threshold.
+
+For a 4,096-token prompt, run both profiler invocations with `--long` and analyze
+with `python bench/profile_summary.py NATIVE_TRACE ATTENTION_TRACE --long`. This adds
+the first decode replay at 4,097 cached tokens, with vLLM's own page geometry.
+Our exploratory long-prompt run matched all 32 IDs, but another workload appeared
+on the same GPU, so its timing is excluded.
