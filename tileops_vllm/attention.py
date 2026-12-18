@@ -71,8 +71,9 @@ class TileAttention(FlashAttentionImpl):
         table = m.block_table
         width = table.shape[1]
         ids = table.flatten().clamp(0, kv_cache.shape[0] - 1)
-        pages = kv_cache.index_select(0, ids).transpose(1, 2)
-        k, v = pages.chunk(2, dim=-1)
+        from .pack import pack
+
+        k, v = pack(kv_cache, ids, m.seq_lens, width)
         local = torch.arange(ids.numel(), device=query.device, dtype=torch.int32).view(-1, width)
         if runtime.probing:
             runtime.mark("gqa", n)

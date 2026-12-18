@@ -1,5 +1,7 @@
 # TileOPs for vLLM
 
+This experimental branch uses [single-pass KV page packing](PACK.md) for GQA.
+
 Experimental operator adapters for Qwen3.8-27B on a single H200. The wheel exposes a
 `vllm.general_plugins` entry point. vLLM loads it before constructing its own model.
 No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` switch is required.
