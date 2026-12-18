@@ -67,17 +67,22 @@ class TileAttention(FlashAttentionImpl):
         ):
             return fallback()
         n = m.num_actual_tokens
-        # Only gather the pages addressable in this batch, never the full KV pool.
-        table = m.block_table
-        width = table.shape[1]
-        ids = table.flatten().clamp(0, kv_cache.shape[0] - 1)
-        pages = kv_cache.index_select(0, ids).transpose(1, 2)
-        k, v = pages.chunk(2, dim=-1)
-        local = torch.arange(ids.numel(), device=query.device, dtype=torch.int32).view(-1, width)
+        # Keep vLLM's page IDs. These two views share storage with the native cache.
+        k, v = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
         if runtime.probing:
             runtime.mark("gqa", n)
-        y = reader(self.scale)(query[:n].contiguous(), k, v, local, m.seq_lens, m.query_start_loc)
+        y = reader(self.scale)(
+            query[:n].contiguous(), k, v, m.block_table, m.seq_lens, m.query_start_loc
+        )
         if runtime.checking:
+            if "gqa/cache" not in runtime.samples:
+                runtime.samples["gqa/cache"] = {
+                    "shape": list(kv_cache.shape),
+                    "stride": list(kv_cache.stride()),
+                    "table": list(m.block_table.shape),
+                    "k_stride": list(k.stride()),
+                    "packed_bytes": (k.numel() + v.numel()) * k.element_size(),
+                }
             runtime.compare(
                 "gqa/decode" if m.max_query_len == 1 else "gqa/prefill", y, lambda: fallback()[:n]
             )

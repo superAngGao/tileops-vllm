@@ -6,6 +6,13 @@ No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` swi
 
 [H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
 
+## Direct GQA experiment
+
+On this branch, `gqa` passes the original vLLM block table and K/V views to the unmodified
+TileOPs reader. It removes page gathering but still materializes the entire cache inside
+TileOPs. See the [paired timings and CUPTI breakdown](DIRECT.md) before enabling it.
+The earlier reports above describe the staged adapter on main.
+
 ## Scope
 
 The tested target uses the `qwen3_5_text` config, hidden size 5120, BF16 weights, TP1,
@@ -26,8 +33,8 @@ have not been validated.
 The linear adapters wrap the unquantized method on individual layers and leave the
 native weight loader in place. Unsupported calls take the saved implementation. We
 never retry an operation after mutating the convolution or recurrent cache. Kernel
-errors surface to the caller. Paged GQA currently gathers referenced pages and
-materializes contiguous K/V. Decode copies recurrent state for each active slot.
+errors surface to the caller. Paged GQA passes the original page IDs and views.
+The pinned reader makes K and V contiguous. Decode copies recurrent state for each active slot.
 Both are measurable costs. The attention adapter requires the CUSTOM slot to be free.
 
 ## Environment and installation
