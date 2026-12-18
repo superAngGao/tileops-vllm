@@ -1,0 +1,113 @@
+# TileOPs for vLLM
+
+Experimental operator adapters for Qwen3.8-27B on a single H200. The wheel exposes a
+`vllm.general_plugins` entry point. vLLM loads it before constructing its own model.
+No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` switch is required.
+
+[H200 results and limitations](REPORT.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
+
+## Scope
+
+The tested target uses the `qwen3_5_text` config, hidden size 5120, BF16 weights, TP1,
+PP1, text only and no quantization. The 64 dense blocks include 48 GDN and 16 GQA
+blocks. There are no routed experts, so this experiment has no MoE coverage.
+Use a dedicated process for the experiment. Production serving, speculative decoding,
+training, prefix caching, distributed execution, long contexts and torch.compile
+have not been validated.
+
+| Group | vLLM hook | Scope |
+| --- | --- | --- |
+| `gemm` | MergedColumnParallelLinear and RowParallelLinear OOT | Gate/up and down BF16 GEMMs |
+| `proj` | MergedColumnParallelLinear, QKVParallelLinear and RowParallelLinear OOT | GDN QKVZ, GQA QKV and attention output projections |
+| `gdn` | ChunkGatedDeltaRule OOT | Packed Triton-path prefill, including FP32 final state. Gate values are cast to BF16 |
+| `decode` | QwenGatedDeltaNetAttention OOT | Non-speculative packed recurrence after vLLM convolution, with FP32 state gather/scatter |
+| `gqa` | CUSTOM backend extending FlashAttention | Paged causal attention read, with original cache writes and metadata |
+
+The linear adapters wrap the unquantized method on individual layers and leave the
+native weight loader in place. Unsupported calls take the saved implementation. We
+never retry an operation after mutating the convolution or recurrent cache. Kernel
+errors surface to the caller. Paged GQA currently gathers referenced pages and
+materializes contiguous K/V. Decode copies recurrent state for each active slot.
+Both are measurable costs. The attention adapter requires the CUSTOM slot to be free.
+
+## Environment and installation
+
+The tested stack is Linux x86-64, Python 3.12, driver 610.57.04,
+PyTorch 2.14.0+cu132, TileLang 0.1.16, vLLM 0.35.0, and TileOPs commit
+`a9005291323f93374b4e3fd85eeec63ebd44fff7`.
+The benchmark uses the TileOPs CI image and overlays the pinned vLLM wheel with
+`--no-deps`. This keeps the native and plugin stacks identical. Its preinstalled
+dependencies differ from vLLM's declared pins, including TileLang. A clean
+dependency-resolved PyPI installation has not been established. Use an isolated
+environment and install TileOPs separately. The wheel does not bundle the kernels.
+
+```bash
+# Inside an environment with the tested vLLM and TileOPs runtime
+python -m pip wheel --no-deps --no-build-isolation . -w dist
+python -m pip install --no-deps dist/tileops_vllm-0.1.0.dev1-py3-none-any.whl
+python -c "import tileops, vllm, tileops_vllm; print(vllm.__version__)"
+```
+
+The package registers automatically and defaults to `gemm` on eligible paths.
+The benchmark uses a single-process offline engine for counters, selection and graph
+replay instrumentation. To choose a combination, call `select` once before creating
+the engine. Start a fresh process to change a captured combination.
+
+```python
+import os
+os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
+from tileops_vllm import select
+from vllm import LLM, SamplingParams
+
+select("gemm", "proj")
+llm = LLM(
+    model=os.environ["MODEL"], language_model_only=True, dtype="bfloat16",
+    max_model_len=1024, max_num_seqs=4, max_num_batched_tokens=1024,
+    gpu_memory_utilization=0.70, num_gpu_blocks_override=128, seed=0,
+    enable_prefix_caching=False, enforce_eager=False,
+    compilation_config={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY",
+                        "cudagraph_capture_sizes": [1, 2, 3, 4]},
+    additional_config={"gdn_prefill_backend": "triton"},
+    attention_config={"backend": "FLASH_ATTN"},
+)
+result = llm.chat([{"role": "user", "content": "17 乘 23 等于多少？只回答数字。"}],
+                  sampling_params=SamplingParams(temperature=0, max_tokens=32),
+                  chat_template_kwargs={"enable_thinking": False})
+print(result[0].outputs[0].text)
+```
+
+For GQA, include `"gqa"` in `select` and set the attention backend to `"CUSTOM"`.
+For eager, set `enforce_eager=True` and remove `compilation_config`.
+A regular import alone does not register the OOT classes. The general plugin entry
+point handles registration. An unsupported version or missing TileOPs can leave
+vLLM using native kernels. Check coverage in any new environment.
+
+## Reproduce the comparison
+
+Give the container launcher the paths to a local checkpoint, TileOPs checkout and
+official vLLM Linux wheel. It verifies the source revision and wheel SHA-256,
+mounts the model read-only and installs the plugin in the candidate containers only.
+Use an idle GPU assigned to you. The image requires access to the TileOPs runner registry.
+
+```bash
+export GPU=0 MODEL=/path/to/Qwen3.8-27B TILEOPS_SRC=/path/to/TileOPs
+export WHEEL=/path/to/vllm-0.35.0-cp38-abi3-manylinux_2_28_x86_64.whl
+all=gemm+proj+gdn+gqa+decode
+bash bench/container.sh results/native native
+bash bench/container.sh results/eager decode "$all" gemm+proj gemm proj gqa gdn --gqa
+python bench/compare.py results/native/native.json results/eager/*.json
+
+bash bench/container.sh results/graph-base native --graph --repeat 10
+bash bench/container.sh results/graph gemm+proj --graph --repeat 10
+bash bench/container.sh results/graph "$all" --graph --gqa --repeat 10
+bash bench/container.sh results/graph decode --graph
+bash bench/container.sh results/graph gqa --graph --gqa
+python bench/compare.py results/graph-base/native.json results/graph/*.json
+python -m unittest discover -s tests
+```
+
+The same arguments work with `python bench/run.py "$MODEL" OUTPUT MODES...` inside
+a prepared environment with `VLLM_ENABLE_V1_MULTIPROCESSING=0`. Use a separate
+plugin-free environment for native. Results contain inputs, outputs, per-step chosen
+log probabilities, graph evidence, operator samples and raw durations. Only compare
+matching execution modes. A missing requested group or unverified graph raises an error.
