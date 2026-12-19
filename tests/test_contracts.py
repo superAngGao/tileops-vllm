@@ -1,6 +1,8 @@
+import csv
+import json
 import unittest
 
-from bench.paired import validate
+from bench.paired import accepted, validate
 from ops.render import ROOT, render
 
 
@@ -28,6 +30,16 @@ def run_data():
 
 
 class Contracts(unittest.TestCase):
+    def test_layout_inventory(self):
+        contracts = json.loads((ROOT / "contracts.json").read_text(encoding="utf8"))
+        with (ROOT / "layout_status.csv").open(encoding="utf8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertCountEqual(
+            [(r["id"], r["vllm_hook"], r["tileops"]) for r in rows],
+            [(r["id"], r["hook"], r["tileops"]) for r in contracts],
+        )
+        self.assertTrue(all(r["status"] and r["scope_or_guard"] for r in rows))
+
     def test_mapping(self):
         self.assertEqual(render(), (ROOT / "README.md").read_text(encoding="utf8"))
 
@@ -44,6 +56,24 @@ class Contracts(unittest.TestCase):
         run["coverage"]["calls"]["gdn/gates/torch.float32"] -= 1
         with self.assertRaisesRegex(ValueError, "FP32"):
             validate(run, True)
+
+    def test_combined_capture(self):
+        run = run_data()
+        run["mode"] += "+conv"
+        for size in range(1, 5):
+            for group in ("direct_out", "conv"):
+                run["captured"][f"{group}/{size}"] = 48
+        validate(run, True)
+        run["captured"]["conv/3"] -= 1
+        with self.assertRaisesRegex(ValueError, "conv"):
+            validate(run, True)
+
+    def test_strict_promotion(self):
+        report = {"exact": 8, "bench": {str(b): {"exact": b, "ratio": 1} for b in (1, 4)}}
+        self.assertTrue(accepted(report))
+        self.assertFalse(accepted(dict(report, exact=7)))
+        report["bench"]["4"]["ratio"] = 0.999
+        self.assertFalse(accepted(report))
 
     def test_inconsistent_rate(self):
         run = run_data()

@@ -33,6 +33,12 @@ def validate(run, patched=False):
             count = captures.get(f"{group}/{size}", 0)
             if not count or captures.get(f"{route}/{size}") != count:
                 raise ValueError(f"{route} not verified for B{size}")
+    if "conv" in groups:
+        for size in range(1, 5):
+            hits = run["captured"].get(f"decode/{size}", 0)
+            for name in ("conv", "direct_out"):
+                if not hits or run["captured"].get(f"{name}/{size}") != hits:
+                    raise ValueError(f"{name} not verified for B{size}")
     if "gdn" in groups:
         calls = run["coverage"]["calls"]
         if not calls.get("gdn/y") or calls.get("gdn/gates/torch.float32") != calls["gdn/y"]:
@@ -54,6 +60,14 @@ def paired(native, run, old=None, patched=True):
     return data
 
 
+def accepted(result):
+    """Conservative promotion check for a matched pair, with no speed tolerance."""
+    return result["exact"] == 8 and all(
+        row["exact"] == int(batch) and row["ratio"] >= 1 and row.get("vs_adapter", 1) >= 1
+        for batch, row in result["bench"].items()
+    )
+
+
 def read(path):
     return json.loads(path.read_text(encoding="utf8"))
 
@@ -63,9 +77,15 @@ def main():
     p.add_argument("native", type=Path)
     p.add_argument("candidate", type=Path)
     p.add_argument("--old", type=Path)
+    p.add_argument(
+        "--strict", action="store_true", help="Fail on any token mismatch or throughput drop"
+    )
     args = p.parse_args()
     result = paired(read(args.native), read(args.candidate), read(args.old) if args.old else None)
+    result["accepted"] = accepted(result)
     print(json.dumps(result, indent=2, ensure_ascii=False))
+    if args.strict and not result["accepted"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

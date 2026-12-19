@@ -6,7 +6,7 @@ No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` swi
 
 [H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
 
-[Operator map and proposed changes](ops/README.md) · [Layout risks and recommended changes](ops/BOUNDARIES.md) · [Optional GDN patch](patches/tileops.patch)
+[Operator map and proposed changes](ops/README.md) · [Layout risks and recommended changes](ops/BOUNDARIES.md) · [Local verification](ops/PROGRESS.md) · [Historical GDN patch](patches/tileops.patch)
 
 ## Scope
 
@@ -21,8 +21,9 @@ have not been validated.
 | --- | --- | --- | --- |
 | `gemm` | MergedColumnParallelLinear and RowParallelLinear OOT | Gate/up and down BF16 GEMMs | L01, L02 |
 | `proj` | MergedColumnParallelLinear, QKVParallelLinear and RowParallelLinear OOT | GDN QKVZ, GQA QKV and both output projections | L03, L04, L05, L06 |
-| `gdn` | ChunkGatedDeltaRule OOT | Packed prefill. The patch accepts FP32 gates | C26 |
-| `decode` | QwenGatedDeltaNetAttention OOT | Packed non-speculative recurrence. The patch updates padded state in place | D01 |
+| `gdn` | ChunkGatedDeltaRule OOT | Offline prefill comparison only. Normal inference uses native prefill after a greedy token mismatch | C26 |
+| `decode` | QwenGatedDeltaNetAttention OOT | Packed non-speculative recurrence. Requires a TileOPs build supporting direct padded state updates | D01 |
+| `decode+conv` | Same decode OOT | Adds BF16 product rounding and pitched convolution history. Unsupported layouts use native convolution | D01, D02 |
 | `gqa` | CUSTOM backend extending FlashAttention | Upstream TileOPs reads physical pages directly | A01 |
 | `silu` | SiluAndMul OOT | Opt-in SwiGLU probe | C02 |
 | `norm` | GemmaRMSNorm OOT | Opt-in zero-centered RMSNorm probe | C11 |
@@ -30,7 +31,10 @@ have not been validated.
 The linear adapters wrap the unquantized method on individual layers and leave the
 native weight loader in place. Unsupported calls take the saved implementation. We
 never retry an operation after mutating the convolution or recurrent cache. Kernel
-errors surface to the caller. Without the optional GDN patch, decode copies active states and prefill rounds FP32 gates to BF16. Select the pointwise probes before model construction.
+errors surface to the caller. Without direct padded state support, decode falls
+back before convolution. Normal inference keeps native prefill. The historical
+patch targets the pinned reproduction only. See [local verification](ops/PROGRESS.md).
+Select the pointwise probes before model construction.
 
 ### Paged GQA
 

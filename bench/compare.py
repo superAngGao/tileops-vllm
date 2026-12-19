@@ -30,7 +30,7 @@ def check_coverage(run):
             for size in (1, 4):
                 if not run.get("captured", {}).get(f"{group}/{size}"):
                     raise ValueError(f"{group} was not captured for batch {size}")
-        if not graph or group != "decode":
+        if not graph or group not in {"decode", "conv"}:
             calls = run["coverage"]["calls"]
             if not any(k.startswith(group + "/") and v > 0 for k, v in calls.items()):
                 raise ValueError(f"no calls to {group}")
