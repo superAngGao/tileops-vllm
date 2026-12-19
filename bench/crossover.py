@@ -26,18 +26,23 @@ def run():
     parser.add_argument("model")
     parser.add_argument("dest", type=Path)
     parser.add_argument("--reverse", action="store_true", help="Reverse graph capture order")
-    parser.add_argument("--prefill", action="store_true", help="Add prefill to combined decode")
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--prefill", action="store_true", help="Add prefill to combined decode")
+    comparison.add_argument(
+        "--prefill-only", action="store_true", help="Compare prefill alone and with combined decode"
+    )
     opts = parser.parse_args()
     if vllm.__version__ != "0.35.0" or envs.VLLM_ENABLE_V1_MULTIPROCESSING:
         parser.error("Use vLLM 0.35.0 with VLLM_ENABLE_V1_MULTIPROCESSING=0")
     if opts.dest.exists():
         parser.error("Choose a new output file")
     opts.dest.parent.mkdir(exist_ok=True, parents=True)
-    modes = (
-        ("off", "decode+conv", "gdn+decode+conv")
-        if opts.prefill
-        else ("off", "decode", "decode+conv")
-    )
+    if opts.prefill_only:
+        modes = ("off", "gdn", "gdn+decode+conv")
+    elif opts.prefill:
+        modes = ("off", "decode+conv", "gdn+decode+conv")
+    else:
+        modes = ("off", "decode", "decode+conv")
     select(*modes[-1].split("+"))
     capture = CudaGraphManager.capture
     replay = CudaGraphManager.run_fullgraph
@@ -68,7 +73,7 @@ def run():
                 raise RuntimeError(f"Empty graph set for {mode}")
             variants[mode] = manager.graphs
             print("CAP", mode, len(manager.graphs), dict(runtime.captured))
-            if mode != "off":
+            if "decode" in mode.split("+"):
                 required = ["pooled", "direct_out"]
                 if "conv" in mode:
                     required.append("conv")

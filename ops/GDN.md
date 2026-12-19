@@ -1,5 +1,7 @@
 # GDN 接入复核清单
 
+> 下表保留旧插件的定位结果。D01、D02 和 C26 的本地实现、回退条件与 27B 复测结果见[本地验证报告](PROGRESS.md)。[复测数据](gdn_validation.json)同时保留独立进程和同一引擎的对照。
+
 [TileOPs #3419](https://github.com/tile-ai/TileOPs/issues/3419)（[正文快照](GDN-issue.md)）共四步。分页 GQA 直接读取 KV 页已由 [#3417](https://github.com/tile-ai/TileOPs/pull/3417) 完成，后续依次跟踪 D01.1 递推状态池、D01.2 输入视图和 D02 卷积历史。对照 [TileOPs 97dff3e4d](https://github.com/tile-ai/TileOPs/tree/97dff3e4d/src/tileops) 和 [vLLM 0.35.0 的单步递推](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_recurrent.py#L295-L341)。[完整算子表](README.md) · [历史测量口径](LAYOUT.md) · [逐次记录](../bench/layout_audit.json)
 
 | 项目 | 旧插件 B1 / B4 每层 µs | 问题归属和下一步 |
