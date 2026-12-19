@@ -37,7 +37,9 @@ def select(*groups):
     """Choose kernels before creating a single-process LLM. This cannot change a replayed graph."""
     from . import runtime
 
-    unknown = set(groups) - {"gemm", "proj", "gqa", "gdn", "decode", "silu", "norm"}
+    unknown = set(groups) - {"gemm", "proj", "gqa", "gdn", "decode", "conv", "silu", "norm"}
+    if "conv" in groups and "decode" not in groups:
+        raise ValueError("conv requires the packed decode adapter")
     if unknown:
         raise ValueError(f"Unknown kernel groups: {sorted(unknown)}")
     from vllm import envs

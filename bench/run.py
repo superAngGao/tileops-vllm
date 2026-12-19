@@ -60,6 +60,7 @@ def run():
 
         select(*args.modes[0].split("+"))
         runtime.probing = args.graph
+        runtime.benchmark_prefill = any("gdn" in mode.split("+") for mode in args.modes)
     compilation = {}
     replays = []
     if args.graph:
@@ -150,6 +151,11 @@ def run():
             if plugin:
                 out["captured"] = dict(runtime.captured)
                 print("CAPTURED", out["captured"], flush=True)
+                if "conv" in mode.split("+"):
+                    for size in range(1, 5):
+                        calls = runtime.captured[f"decode/{size}"]
+                        if not calls or runtime.captured[f"conv/{size}"] != calls:
+                            raise RuntimeError(f"Decode convolution not verified for B{size}")
                 if "gqa" in mode.split("+"):
                     for size in range(1, 5):
                         calls = runtime.captured[f"gqa/{size}"]

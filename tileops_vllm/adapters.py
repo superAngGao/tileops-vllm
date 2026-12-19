@@ -5,6 +5,7 @@ from functools import cache
 import torch
 from vllm import envs
 from vllm.config import get_current_vllm_config_or_none
+from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.model_executor.layers.linear import (
     MergedColumnParallelLinear,
     QKVParallelLinear,
@@ -111,9 +112,14 @@ class TileQKV(_LinearMixin, QKVParallelLinear):
 
 
 @cache
-def gdn():
+def gdn(fp32=False):
     from tileops.linear_attention import GDNFwdOp
 
+    if fp32:
+        if hasattr(gdn(), "gate_dtype"):
+            return GDNFwdOp(state_v_first=True, gate_dtype=torch.float32)
+        if not getattr(gdn(), "supports_fp32_prefill_gates", False):
+            return None
     return GDNFwdOp(state_v_first=True)
 
 
@@ -128,6 +134,11 @@ class TileChunk(ChunkGatedDeltaRule):
         if (
             not self._supported
             or "gdn" not in runtime.active
+            or not runtime.benchmark_prefill
+            or any(
+                kw.get(name) is None
+                for name in ("q", "k", "v", "g", "beta", "initial_state", "cu_seqlens")
+            )
             or args
             or not kw.get("output_final_state")
             or kw.get("core_attn_out") is not None
@@ -140,20 +151,30 @@ class TileChunk(ChunkGatedDeltaRule):
         )
         if (
             q.dtype != torch.bfloat16
+            or q.ndim != 4
             or q.shape[0] != 1
             or q.shape[1] < 2
             or q.shape[2:] != (16, 128)
-            or v.shape[2:] != (48, 128)
-            or state is None
+            or k.shape != q.shape
+            or v.shape != (1, q.shape[1], 48, 128)
+            or k.dtype != q.dtype
+            or v.dtype != q.dtype
+            or g.shape != v.shape[:-1]
+            or beta.shape != g.shape
+            or cu.ndim != 1
+            or cu.numel() < 2
+            or cu.dtype not in (torch.int32, torch.int64)
+            or state.shape != (cu.numel() - 1, 48, 128, 128)
+            or any(t.device != q.device for t in (k, v, g, beta, cu, state))
             or state.dtype != torch.float32
-            or cu is None
         ):
             return native(*args, **kw)
-        if not getattr(gdn(), "supports_fp32_prefill_gates", False):
-            g, beta = g.to(q.dtype), beta.to(q.dtype)
-        elif g.dtype != beta.dtype or g.dtype not in (q.dtype, torch.float32):
+        if g.dtype != beta.dtype or g.dtype not in (q.dtype, torch.float32):
             return native(*args, **kw)
-        y, last = gdn()(q, k, v, g, beta, state, cu_seqlens=cu.long())
+        op = gdn(g.dtype == torch.float32)
+        if op is None:
+            return native(*args, **kw)
+        y, last = op(q, k, v, g, beta, state, cu_seqlens=cu.long())
         if runtime.checking:
             ref = native(*args, **kw)
             runtime.calls[f"gdn/gates/{g.dtype}"] += 1
@@ -163,10 +184,13 @@ class TileChunk(ChunkGatedDeltaRule):
 
 
 @cache
-def recurrent():
+def recurrent(low_precision_bias=False):
     from tileops.linear_attention import GDNFwdOp
 
+    if low_precision_bias and not hasattr(recurrent(), "dt_bias_dtype"):
+        return recurrent()
     return GDNFwdOp(
+        **({"dt_bias_dtype": torch.bfloat16} if low_precision_bias else {}),
         state_v_first=True,
         use_qk_l2norm_in_kernel=True,
         use_gate_in_kernel=True,
@@ -174,9 +198,42 @@ def recurrent():
     )
 
 
+@cache
+def _conv_update():
+    from tileops.mamba import CausalConv1dUpdateFwdOp
+
+    if not hasattr(CausalConv1dUpdateFwdOp(), "round_products"):
+        return None
+    return CausalConv1dUpdateFwdOp(round_products=True)
+
+
+def _decode_slots(indices, n):
+    """Share conversion only while this forward's block table is immutable.
+
+    The cache belongs to one ForwardContext. CUDA graph replays run the two
+    captured operations on the updated input table. A new eager step always
+    gets fresh values even when the scheduler reuses the same tensor.
+    """
+    context = get_forward_context() if is_forward_context_available() else None
+    if context is not None:
+        key = (
+            indices,
+            n,
+            torch.cuda.current_stream(indices.device).cuda_stream if indices.is_cuda else 0,
+        )
+        cache = context.additional_kwargs.setdefault("tileops_vllm_decode_slots", {})
+        if key in cache:
+            return cache[key]
+    safe = indices[:n].clamp_min(0)
+    result = safe, safe - 1
+    if context is not None:
+        cache[key] = result
+    return result
+
+
 @qwen.QwenGatedDeltaNetAttention.register_oot
 class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
-    """Replace only the packed non-speculative recurrence. Keep vLLM convolution and norm."""
+    """Replace non-speculative recurrence and optionally the preceding decode convolution."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -198,6 +255,7 @@ class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
             or n <= 0
             or attn_metadata.spec_sequence_masks is not None
             or indices is None
+            or indices.ndim != 1
             or attn_metadata.num_prefills
             or torch.is_grad_enabled()
             or self.kv_cache[1].dtype != torch.float32
@@ -214,46 +272,132 @@ class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
         # Decide fallback before convolution, which mutates its own cache.
         conv, pool = self.kv_cache[:2]
         slots = indices[:n]
+        op = recurrent(self.dt_bias.dtype == torch.bfloat16)
         direct = (
-            getattr(recurrent(), "supports_padded_decode_pool", False)
-            and slots.ndim == 1
+            getattr(op, "supports_padded_decode_pool", False)
+            and self.dt_bias.dtype in (torch.bfloat16, torch.float32)
+            and self.A_log.dtype == torch.float32
+            and self.dt_bias.shape == self.A_log.shape == (48,)
+            and self.dt_bias.device == self.A_log.device == mixed_qkv.device
             and slots.dtype == torch.int32
             and pool.shape[1:] == (48, 128, 128)
             and pool.stride()[1:] == (16384, 128, 1)
             and pool.stride(0) >= 48 * 16384
+            and pool.stride(0) % 4 == 0
+            and pool.shape[0] > 1
+            and pool.data_ptr() % 16 == 0
+            and core_attn_out.dtype == mixed_qkv.dtype
+            and core_attn_out.is_contiguous()
+            and core_attn_out.data_ptr() % 16 == 0
+            and all(
+                core_attn_out.untyped_storage().data_ptr() != t.untyped_storage().data_ptr()
+                for t in (pool, conv, mixed_qkv, a, b, slots, self.dt_bias, self.A_log)
+            )
+            and all(t.device == mixed_qkv.device for t in (pool, conv, a, b, slots, core_attn_out))
+            and slots.numel() == n
+            and mixed_qkv.shape[0] >= n
+            and a[:n].shape == b[:n].shape == (n, 48)
+            and core_attn_out[:n].shape == (n, 48, 128)
         )
+        if not direct:
+            return super()._forward_core_decode_non_spec(
+                mixed_qkv, b, a, core_attn_out, attn_metadata
+            )
+        # vLLM skips block zero, TileOPs skips -1. Rebase a view instead of
+        # gathering the states or overwriting the scheduler's indices.
+        safe_slots, shifted_slots = _decode_slots(indices, n)
+        output = core_attn_out[:n].unsqueeze(1)
+        direct_out = getattr(op, "supports_pooled_decode_out", False)
         w = self.conv1d.weight
-        packed = qwen.causal_conv1d_update(
-            mixed_qkv[:n],
-            conv if qwen.is_conv_state_dim_first() else conv.transpose(-1, -2),
-            w.view(w.shape[0], w.shape[2]),
-            self.conv1d.bias,
-            self.activation,
-            conv_state_indices=slots,
-            validate_data=False,
-        )
+        history = conv if qwen.is_conv_state_dim_first() else conv.transpose(-1, -2)
+        weight = w.view(w.shape[0], w.shape[2])
+        update = None
+        if (
+            "conv" in runtime.active
+            and history.shape == (pool.shape[0], 10240, 3)
+            and history.stride()[1:] == (1, 10240)
+            and history.stride(0) >= 30720
+            and history.stride(0) % 8 == 0
+            and history.data_ptr() % 16 == 0
+            and history.dtype == weight.dtype == mixed_qkv.dtype
+            and weight.shape == (10240, 4)
+            and weight.is_contiguous()
+            and weight.device == mixed_qkv.device
+            and self.conv1d.bias is None
+            and self.activation == "silu"
+        ):
+            update = _conv_update()
+        if update is None:
+            packed = qwen.causal_conv1d_update(
+                mixed_qkv[:n],
+                history,
+                weight,
+                self.conv1d.bias,
+                self.activation,
+                conv_state_indices=safe_slots,
+                validate_data=False,
+            )
+        else:
+            # Only this activation feeds the recurrence. Keep the projection intact.
+            compare_conv = runtime.checking and "conv/y" not in runtime.samples
+            if compare_conv:
+                before = history.index_select(0, safe_slots)
+            packed = update(mixed_qkv[:n], weight, history[1:], conv_state_indices=shifted_slots)
+            if runtime.probing:
+                runtime.mark("conv", n)
+            if compare_conv:
+                # The independent native check writes a small scratch copy once.
+                scratch = (
+                    torch.cat((before[:1], before)).transpose(1, 2).contiguous().transpose(1, 2)
+                )
+                live = slots > 0
+                ref = qwen.causal_conv1d_update(
+                    mixed_qkv[:n].clone(),
+                    scratch,
+                    weight,
+                    None,
+                    "silu",
+                    conv_state_indices=torch.arange(
+                        1, n + 1, device=slots.device, dtype=torch.int32
+                    ),
+                    validate_data=False,
+                )
+                runtime.compare("conv/y", packed[live], lambda: ref[live])
+                runtime.compare(
+                    "conv/state",
+                    history.index_select(0, safe_slots)[live],
+                    lambda: scratch[1:][live],
+                )
+            elif runtime.checking:
+                runtime.calls["conv/y"] += 1
+                runtime.calls["conv/state"] += 1
         query, key, value = packed.split([2048, 2048, 6144], dim=-1)
         check = runtime.checking and "decode/y" not in runtime.samples
-        if check or not direct:
-            initial = pool.index_select(0, slots)
-        # vLLM reserves zero. TileOPs ignores negative slots.
-        kwargs = {"state_indices": slots.masked_fill(slots <= 0, -1)} if direct else {}
+        if check:
+            # Never gather a negative graph-padding slot, even during comparison.
+            initial = pool.index_select(0, safe_slots)
         if runtime.probing:
             runtime.mark("decode", n)
-            runtime.mark("pooled" if direct else "staged", n)
-        y, last = recurrent()(
+            runtime.mark("pooled", n)
+            if direct_out:
+                runtime.mark("direct_out", n)
+        y, _ = op(
             query.view(n, 1, 16, 128),
             key.view(n, 1, 16, 128),
             value.view(n, 1, 48, 128),
             a[:n].view(n, 1, 48),
             b[:n].view(n, 1, 48),
-            pool if direct else initial,
-            **kwargs,
-            A_log=self.A_log.detach().float(),
-            dt_bias=self.dt_bias.detach().float(),
+            pool[1:],
+            state_indices=shifted_slots,
+            **({"out": output} if direct_out else {}),
+            A_log=self.A_log.detach(),
+            dt_bias=self.dt_bias.detach().to(getattr(op, "dt_bias_dtype", torch.float32)),
         )
+        if not direct_out:
+            y.masked_fill_((slots <= 0).view(n, 1, 1, 1), 0)
+            output.copy_(y)
         if runtime.checking:
-            if "decode/y" not in runtime.samples:
+            if check:
                 # Slot zero is reserved for padding in vLLM's packed kernel.
                 ref = torch.cat((initial.new_zeros((1, *initial.shape[1:])), initial), dim=0)
                 out = torch.empty_like(y)
@@ -269,17 +413,13 @@ class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
                     ssm_state_indices=torch.arange(1, n + 1, dtype=torch.int32, device=y.device),
                     use_qk_l2norm_in_kernel=True,
                 )
-                runtime.compare("decode/y", y, lambda: out)
+                mask = (slots > 0).view(n, 1, 1, 1)
+                runtime.compare("decode/y", y, lambda: torch.where(mask, out, 0.0))
                 runtime.compare(
-                    "decode/state", pool.index_select(0, slots) if direct else last, lambda: ref[1:]
+                    "decode/state",
+                    pool.index_select(0, safe_slots),
+                    lambda: torch.where(mask, ref[1:], initial),
                 )
             else:
                 runtime.calls["decode/y"] += 1
                 runtime.calls["decode/state"] += 1
-        # Padding may enter a captured graph. Preserve the reserved row.
-        valid = (slots > 0).view(n, 1, 1, 1)
-        if not direct:
-            last = torch.where(valid, last, initial)
-            qwen.scatter_states(pool, last, slots)
-        y = torch.where(valid, y, 0.0)
-        core_attn_out[:n].copy_(y[:, 0])

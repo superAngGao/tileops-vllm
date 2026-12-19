@@ -47,13 +47,14 @@ def decode():
 
 def prefill():
     op = GDNFwdOp(state_v_first=True)
-    assert op.supports_fp32_prefill_gates
     q, k = rand(2, 1, 128, 16, 128)
     q, k = [torch.nn.functional.normalize(t.float(), dim=-1).bfloat16() for t in (q, k)]
     v = rand(1, 128, 48, 128)
     state = torch.randn(2, 48, 128, 128, device="cuda")
     g, beta = torch.rand(2, 1, 128, 48, device="cuda")
     for dt in (torch.bfloat16, torch.float32):
+        if dt == torch.float32 and hasattr(op, "gate_dtype"):
+            op = GDNFwdOp(state_v_first=True, gate_dtype=dt)
         y, last = op(q, k, v, -g.to(dt), beta.to(dt), state, cu_seqlens=ints([0, 63, 128]).long())
         assert torch.isfinite(y).all() and torch.isfinite(last).all()
         assert y.dtype == v.dtype and last.dtype == state.dtype

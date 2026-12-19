@@ -13,7 +13,9 @@ from vllm.v1.worker.gpu.cudagraph_utils import CudaGraphManager
 parser = argparse.ArgumentParser()
 parser.add_argument("model")
 parser.add_argument("out")
-parser.add_argument("mode", choices=["native", "gemm+proj", "gqa+decode"])
+parser.add_argument(
+    "mode", choices=["native", "gemm+proj", "gqa+decode", "decode", "decode+conv", "gqa"]
+)
 parser.add_argument(
     "--long", action="store_true", help="4096 prompt tokens, B1 only, include first decode"
 )
