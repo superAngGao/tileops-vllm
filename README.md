@@ -21,7 +21,7 @@ have not been validated.
 | --- | --- | --- | --- |
 | `gemm` | MergedColumnParallelLinear and RowParallelLinear OOT | Gate/up and down BF16 GEMMs | L01, L02 |
 | `proj` | MergedColumnParallelLinear, QKVParallelLinear and RowParallelLinear OOT | GDN QKVZ, GQA QKV and both output projections | L03, L04, L05, L06 |
-| `gdn` | ChunkGatedDeltaRule OOT | Offline prefill comparison only. Normal inference uses native prefill after a greedy token mismatch | C26 |
+| `gdn` | ChunkGatedDeltaRule OOT | Opt-in packed prefill with FP32 gates and native device offsets. Requires the local TileOPs WY solver | C26 |
 | `decode` | QwenGatedDeltaNetAttention OOT | Packed non-speculative recurrence. Requires a TileOPs build supporting direct padded state updates | D01 |
 | `decode+conv` | Same decode OOT | Adds BF16 product rounding and pitched convolution history. Unsupported layouts use native convolution | D01, D02 |
 | `gqa` | CUSTOM backend extending FlashAttention | Upstream TileOPs reads physical pages directly | A01 |
@@ -32,7 +32,12 @@ The linear adapters wrap the unquantized method on individual layers and leave t
 native weight loader in place. Unsupported calls take the saved implementation. We
 never retry an operation after mutating the convolution or recurrent cache. Kernel
 errors surface to the caller. Without direct padded state support, decode falls
-back before convolution. Normal inference keeps native prefill. The historical
+back before convolution. Use `select("gdn")` for prefill alone or
+`select("gdn", "decode", "conv")` to include the two decode stages. The
+prefill adapter requires pre-normalized Q/K, FP32 gates and state, packed
+BF16 inputs with 2–1024 tokens, one to four sequences and contiguous
+int32 or int64 offsets. vLLM handles the gather and scatter of recurrent
+state. Older builds and unsupported cases use native prefill. The historical
 patch targets the pinned reproduction only. See [local verification](ops/PROGRESS.md).
 Select the pointwise probes before model construction.
 

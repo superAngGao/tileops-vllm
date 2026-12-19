@@ -372,7 +372,7 @@
     "config": "chunk_gated_delta_rule",
     "tileops": "GDNFwdOp",
     "function": "打包预填充保留 FP32 门及 FP32 末状态",
-    "parameters": "g 和 beta 同为 FP32，cu_seqlens→int64，state_v_first=True，无新增必填参数",
+    "parameters": "gate_dtype=float32，offsets_dtype=cu_seqlens.dtype（int32 或 int64），state_v_first=True，Q/K 已归一化",
     "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L483",
     "check": "逐块比较输出及最终状态，接续 decode。直接调用函数的路径不计命中。",
     "specs": [

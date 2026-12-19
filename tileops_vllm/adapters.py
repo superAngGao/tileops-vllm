@@ -112,15 +112,14 @@ class TileQKV(_LinearMixin, QKVParallelLinear):
 
 
 @cache
-def gdn(fp32=False):
+def gdn(offsets_dtype):
     from tileops.linear_attention import GDNFwdOp
 
-    if fp32:
-        if hasattr(gdn(), "gate_dtype"):
-            return GDNFwdOp(state_v_first=True, gate_dtype=torch.float32)
-        if not getattr(gdn(), "supports_fp32_prefill_gates", False):
-            return None
-    return GDNFwdOp(state_v_first=True)
+    # Earlier packed kernels accepted FP32 gates but rounded the inverse too early.
+    # Require the revision that also takes native device offsets.
+    if not hasattr(GDNFwdOp(), "offsets_dtype"):
+        return None
+    return GDNFwdOp(state_v_first=True, gate_dtype=torch.float32, offsets_dtype=offsets_dtype)
 
 
 @ChunkGatedDeltaRule.register_oot
@@ -134,7 +133,7 @@ class TileChunk(ChunkGatedDeltaRule):
         if (
             not self._supported
             or "gdn" not in runtime.active
-            or not runtime.benchmark_prefill
+            or kw.get("aiter_prefill_metadata") is not None
             or any(
                 kw.get(name) is None
                 for name in ("q", "k", "v", "g", "beta", "initial_state", "cu_seqlens")
@@ -153,7 +152,7 @@ class TileChunk(ChunkGatedDeltaRule):
             q.dtype != torch.bfloat16
             or q.ndim != 4
             or q.shape[0] != 1
-            or q.shape[1] < 2
+            or not 2 <= q.shape[1] <= 1024
             or q.shape[2:] != (16, 128)
             or k.shape != q.shape
             or v.shape != (1, q.shape[1], 48, 128)
@@ -162,22 +161,25 @@ class TileChunk(ChunkGatedDeltaRule):
             or g.shape != v.shape[:-1]
             or beta.shape != g.shape
             or cu.ndim != 1
-            or cu.numel() < 2
+            or not 2 <= cu.numel() <= 5
+            or not cu.is_contiguous()
+            or not state.is_contiguous()
             or cu.dtype not in (torch.int32, torch.int64)
             or state.shape != (cu.numel() - 1, 48, 128, 128)
             or any(t.device != q.device for t in (k, v, g, beta, cu, state))
             or state.dtype != torch.float32
         ):
             return native(*args, **kw)
-        if g.dtype != beta.dtype or g.dtype not in (q.dtype, torch.float32):
+        if g.dtype != torch.float32 or beta.dtype != torch.float32:
             return native(*args, **kw)
-        op = gdn(g.dtype == torch.float32)
+        op = gdn(cu.dtype)
         if op is None:
             return native(*args, **kw)
-        y, last = op(q, k, v, g, beta, state, cu_seqlens=cu.long())
+        y, last = op(q, k, v, g, beta, state, cu_seqlens=cu)
         if runtime.checking:
             ref = native(*args, **kw)
             runtime.calls[f"gdn/gates/{g.dtype}"] += 1
+            runtime.calls[f"gdn/offsets/{cu.dtype}"] += 1
             runtime.compare("gdn/y", y, lambda: ref[0])
             runtime.compare("gdn/state", last, lambda: ref[1])
         return y, last

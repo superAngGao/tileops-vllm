@@ -2,7 +2,7 @@ import csv
 import json
 import unittest
 
-from bench.paired import accepted, validate
+from bench.paired import accepted, validate, verify_prefill
 from ops.render import ROOT, render
 
 
@@ -56,6 +56,19 @@ class Contracts(unittest.TestCase):
         run["coverage"]["calls"]["gdn/gates/torch.float32"] -= 1
         with self.assertRaisesRegex(ValueError, "FP32"):
             validate(run, True)
+
+    def test_strict_prefill(self):
+        run = run_data()
+        run["mode"] = "gdn"
+        calls = run["coverage"]["calls"]
+        for key in ("y", "state", "gates/torch.float32", "offsets/torch.int32"):
+            calls["gdn/" + key] = 96
+        verify_prefill(run)
+        for key in ("y", "state", "gates/torch.float32", "offsets/torch.int32"):
+            calls["gdn/" + key] -= 1
+            with self.assertRaisesRegex(ValueError, "int32 offsets"):
+                verify_prefill(run)
+            calls["gdn/" + key] += 1
 
     def test_combined_capture(self):
         run = run_data()

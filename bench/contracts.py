@@ -1,4 +1,4 @@
-"""TileOPs patch smoke tests. Run on SM90 before the vLLM tests."""
+"""Local TileOPs layout smoke tests. Run on SM90 before the vLLM tests."""
 
 import torch
 from tileops.attention import GQAPagedFwdOp
@@ -52,12 +52,23 @@ def prefill():
     v = rand(1, 128, 48, 128)
     state = torch.randn(2, 48, 128, 128, device="cuda")
     g, beta = torch.rand(2, 1, 128, 48, device="cuda")
+    saved = state.clone()
     for dt in (torch.bfloat16, torch.float32):
         if dt == torch.float32 and hasattr(op, "gate_dtype"):
             op = GDNFwdOp(state_v_first=True, gate_dtype=dt)
         y, last = op(q, k, v, -g.to(dt), beta.to(dt), state, cu_seqlens=ints([0, 63, 128]).long())
         assert torch.isfinite(y).all() and torch.isfinite(last).all()
         assert y.dtype == v.dtype and last.dtype == state.dtype
+        assert torch.equal(state, saved) and last.data_ptr() != state.data_ptr()
+        if dt == torch.float32 and hasattr(op, "offsets_dtype"):
+            native_offsets = GDNFwdOp(state_v_first=True, gate_dtype=dt, offsets_dtype=torch.int32)
+            out = torch.empty_like(v)
+            direct, final = native_offsets(
+                q, k, v, -g, beta, state, cu_seqlens=ints([0, 63, 128]), out=out
+            )
+            assert direct.data_ptr() == out.data_ptr() and torch.equal(state, saved)
+            assert torch.equal(direct, y) and torch.equal(final, last)
+            print("PASS int32 versus int64 packed offsets and supplied output")
         print("PASS packed prefill", dt)
 
 

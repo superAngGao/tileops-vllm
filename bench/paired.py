@@ -45,6 +45,20 @@ def validate(run, patched=False):
             raise ValueError("FP32 prefill gates not verified")
 
 
+def verify_prefill(run):
+    """Reject partial coverage when qualifying a new packed prefill build."""
+    if "gdn" not in run["mode"].split("+"):
+        return
+    calls = run["coverage"]["calls"]
+    counts = [
+        calls.get("gdn/" + key, 0)
+        for key in ("y", "state", "gates/torch.float32", "offsets/torch.int32")
+    ]
+    # Two batches of chat prompts each traverse the 48 linear attention blocks.
+    if counts != [96] * 4:
+        raise ValueError(f"Expected 96 packed FP32 calls with native int32 offsets, saw {counts}")
+
+
 def paired(native, run, old=None, patched=True):
     validate(native)
     validate(run, patched)
@@ -81,7 +95,10 @@ def main():
         "--strict", action="store_true", help="Fail on any token mismatch or throughput drop"
     )
     args = p.parse_args()
-    result = paired(read(args.native), read(args.candidate), read(args.old) if args.old else None)
+    run = read(args.candidate)
+    result = paired(read(args.native), run, read(args.old) if args.old else None)
+    if args.strict:
+        verify_prefill(run)
     result["accepted"] = accepted(result)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     if args.strict and not result["accepted"]:

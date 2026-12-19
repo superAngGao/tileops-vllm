@@ -60,7 +60,6 @@ def run():
 
         select(*args.modes[0].split("+"))
         runtime.probing = args.graph
-        runtime.benchmark_prefill = any("gdn" in mode.split("+") for mode in args.modes)
     compilation = {}
     replays = []
     if args.graph:

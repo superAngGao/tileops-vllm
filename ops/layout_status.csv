@@ -25,7 +25,7 @@ C22,FusedRMSNormGated,RMSNormGatedFwdOp,native,Keep fused gated normalization an
 C23,Mixer2RMSNormGated,RMSNormGatedFwdOp,native,Keep fused gated normalization and its activation order. Dense group strides alone do not reproduce it.
 C24,NemotronLayerNorm1P,LayerNormFwdOp + FusedAddLayerNormFwdOp,native,"Weight offsets, residual behavior and TP communication differ across norms."
 C25,QuantFP8,FP8QuantPerTokenGroupFwdOp,kernel-only,Pitched concat inputs and FP8 per-group quantization. Verify split across a quant group. No quantized model routing.
-C26,ChunkGatedDeltaRule,GDNFwdOp,blocked,"FP32 gates for packed value-major prefill. A greedy poem diverges. Production keeps native, benchmark can opt in."
+C26,ChunkGatedDeltaRule,GDNFwdOp,opt-in,"FP32 gates, int32 or int64 offsets, packed value-major WY prefill. Keep gather/scatter and unsupported layouts in vLLM."
 C27,MMEncoderAttention,GQADenseFwdOp + GQAVarlenFwdOp,native,No encoder calls. Need non-causal masks and per-sample boundaries before mapping.
 C28,UnquantizedFusedMoEMethod,FusedMoEExpertsFwdOp + FusedMoEFwdOp,native,"No experts in this text path. Keep routing, dispatch, reductions and quantization contracts."
 C29,MulAndSilu,SiLUAndMulFwdOp,kernel-only,gate_last=True avoids exchanging projection halves. No Qwen call.

@@ -4,9 +4,6 @@ from collections import Counter
 
 active = {"gemm"}
 checking = False
-# Packed FP32 prefill still diverges on one of the eight greedy prompts.
-# Only the offline comparison harness opts into this experiment.
-benchmark_prefill = False
 calls = Counter()
 samples = {}
 

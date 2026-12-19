@@ -145,5 +145,62 @@ class DecodeTest(unittest.TestCase):
             patch.object(ad.runtime, "active", {"gdn"}),
             patch.object(ad.ChunkGatedDeltaRule, "forward_native", return_value="native"),
         ):
-            self.assertFalse(ad.runtime.benchmark_prefill)
             self.assertEqual(layer.forward_native(output_final_state=True), "native")
+
+    def test_prefill(self):
+        t, ad = self.t, self.ad
+        layer = object.__new__(ad.TileChunk)
+        t.nn.Module.__init__(layer)
+        layer._supported = True
+        q = t.zeros(1, 7, 16, 128, dtype=t.bfloat16)
+        v = t.zeros(1, 7, 48, 128, dtype=q.dtype)
+        gates = t.zeros(1, 7, 48)
+        state = t.zeros(2, 48, 128, 128)
+        offsets = t.tensor([0, 3, 7], dtype=t.int32)
+        kw = dict(
+            q=q,
+            k=q,
+            v=v,
+            g=gates,
+            beta=gates,
+            initial_state=state,
+            output_final_state=True,
+            use_qk_l2norm_in_kernel=False,
+            cu_seqlens=offsets,
+        )
+        with (
+            t.inference_mode(),
+            patch.object(ad.runtime, "active", {"gdn"}),
+            patch.object(ad.ChunkGatedDeltaRule, "forward_native", return_value="native"),
+            patch.object(ad, "gdn", return_value=None) as build,
+        ):
+            for key, value in (
+                ("initial_state", state.transpose(2, 3)),
+                ("core_attn_out", v),
+                ("g", gates.bfloat16()),
+                ("beta", gates.bfloat16()),
+                ("output_final_state", False),
+                ("use_qk_l2norm_in_kernel", True),
+                ("cu_seqlens", None),
+                ("cu_seqlens", offsets.float()),
+                ("cu_seqlens", t.tensor([0, 0, 3, 0, 7, 0])[::2]),
+                ("aiter_prefill_metadata", object()),
+                ("k", q[:, :, :1]),
+            ):
+                with self.subTest(key=key):
+                    self.assertEqual(layer.forward_native(**{**kw, key: value}), "native")
+            build.assert_not_called()
+            self.assertEqual(layer.forward_native(**kw), "native")
+            build.assert_called_once_with(t.int32)
+            y, last = v.clone(), state.clone()
+            build.return_value = op = Mock(return_value=(y, last))
+            for cu in (offsets, offsets.long()):
+                result = layer.forward_native(**{**kw, "cu_seqlens": cu})
+                self.assertIs(result[0], y)
+                self.assertIs(result[1], last)
+                self.assertIs(op.call_args.kwargs["cu_seqlens"], cu)
+                self.assertIs(op.call_args.args[-1], state)
+                build.assert_called_with(cu.dtype)
+            op.side_effect = RuntimeError("launch error")
+            with self.assertRaisesRegex(RuntimeError, "launch error"):
+                layer.forward_native(**kw)
