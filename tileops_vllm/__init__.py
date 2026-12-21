@@ -37,7 +37,17 @@ def select(*groups):
     """Choose kernels before creating a single-process LLM. This cannot change a replayed graph."""
     from . import runtime
 
-    unknown = set(groups) - {"gemm", "proj", "gqa", "gdn", "decode", "conv", "silu", "norm"}
+    unknown = set(groups) - {
+        "gemm",
+        "proj",
+        "gqa",
+        "gdn",
+        "decode",
+        "conv",
+        "silu",
+        "norm",
+        "embedding",
+    }
     if "conv" in groups and "decode" not in groups:
         raise ValueError("conv requires the packed decode adapter")
     if unknown:

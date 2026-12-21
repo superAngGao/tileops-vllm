@@ -150,6 +150,10 @@ def run():
             if plugin:
                 out["captured"] = dict(runtime.captured)
                 print("CAPTURED", out["captured"], flush=True)
+                if "embedding" in mode.split("+"):
+                    for size in range(1, 5):
+                        if not runtime.captured[f"embedding/{size}"]:
+                            raise RuntimeError(f"Embedding not captured for B{size}")
                 if "conv" in mode.split("+"):
                     for size in range(1, 5):
                         calls = runtime.captured[f"decode/{size}"]

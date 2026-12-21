@@ -27,13 +27,18 @@ def check_coverage(run):
         return
     for group in mode.split("+"):
         if graph and group != "gdn":
-            for size in (1, 4):
+            for size in range(1, 5) if group == "embedding" else (1, 4):
                 if not run.get("captured", {}).get(f"{group}/{size}"):
                     raise ValueError(f"{group} was not captured for batch {size}")
         if not graph or group not in {"decode", "conv"}:
             calls = run["coverage"]["calls"]
             if not any(k.startswith(group + "/") and v > 0 for k, v in calls.items()):
                 raise ValueError(f"no calls to {group}")
+            if group == "embedding":
+                samples = run["coverage"].get("samples", {})
+                key = "embedding/multi"
+                if not calls.get(key) or samples.get(key, {}).get("max_abs") != 0:
+                    raise ValueError("embedding lookup was not verified exactly")
 
 
 def compare(baseline, run):

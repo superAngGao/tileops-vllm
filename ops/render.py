@@ -22,7 +22,7 @@ def render():
         if bool(row["group"]) != (status[row["id"]] in {"existing", "opt-in"}):
             raise ValueError(f"Adapter group and status disagree for {row['id']}")
     scope = (ROOT.parent / "README.md").read_text(encoding="utf-8")
-    scopes = dict(re.findall(r"^\| `([a-z+]+)` \|.*?\| ([CLDA0-9, ]+) \|$", scope, re.MULTILINE))
+    scopes = dict(re.findall(r"^\| `([a-z+]+)` \|.*?\| ([CLDAE0-9, ]+) \|$", scope, re.MULTILINE))
     groups = {row["group"] for row in rows if row["group"]}
     if set(scopes) != groups:
         raise ValueError(f"Scope groups disagree {scopes.keys()} vs {groups}")
@@ -46,7 +46,7 @@ def render():
         (
             "C02 到 C46 对应 `TileOPs-vLLM-0.35.0.xlsx` 的「候选清单」原行号。"
             "单击类名查看 vLLM 定版源码，单击候选算子查看 TileOPs 原始规格。"
-            "L、D、A 是原表未单列的线性层、GDN 与分页注意力入口。"
+            "L、D、A、E 是原表未单列的线性层、GDN、分页注意力与词表查找入口。"
             "短横线表示没有接入实验组。未覆盖项记录接口建议，不能据此认定已实现或有提速。"
         ),
         "",

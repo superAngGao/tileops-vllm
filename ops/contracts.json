@@ -834,5 +834,20 @@
     "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/vocab_parallel_embedding.py",
     "check": "核对词表范围和生成顺序",
     "specs": []
+  },
+  {
+    "id": "E01",
+    "group": "embedding",
+    "scope": "文本词表查找",
+    "hook": "VocabParallelEmbedding.forward",
+    "config": "",
+    "tileops": "EmbeddingFwdOp",
+    "function": "在 TP1 的 long 转换前直接查表，保留原生权重加载和 LM head",
+    "parameters": "连续 int32 ID，BF16 原始权重 [248320,5120]，不启用 max_norm",
+    "source": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/vocab_parallel_embedding.py#L545-L549",
+    "check": "检查重复和边界 ID、权重别名、逐元素一致性、预填充命中和 B1–4 图捕获",
+    "specs": [
+      "https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/src/tileops/manifest/spec/indexing.yaml#L3"
+    ]
   }
 ]

@@ -56,3 +56,4 @@ L05,QKVParallelLinear.qkv_proj,GEMMFwdOp,existing,"Keep projected outputs as vie
 L06,RowParallelLinear.o_proj,GEMMFwdOp,existing,Preserve separate B1 and B4 output projection experiments. Do not promote indiscriminately.
 L07,MergedColumnParallelLinear.in_proj_ba,GEMMFwdOp,native,Separate small projection and vocabulary head. No extrapolation from L01-L06.
 L08,ParallelLMHead,GEMMFwdOp,native,Separate small projection and vocabulary head. No extrapolation from L01-L06.
+E01,VocabParallelEmbedding.forward,EmbeddingFwdOp,opt-in,TP1 text only. Read contiguous int32 token IDs before the long cast. Reuse the unquantized BF16 table.

@@ -6,7 +6,7 @@
 
 [接入表](../README.md#scope) · [全仓适配问题与改法](BOUNDARIES.md) · [源码索引](layout_sites.csv) · [27B 布局实测](LAYOUT.md) · [实测](../PROFILE.md) · [模型树](native-tree.txt) · [数据源](contracts.json)
 
-C02 到 C46 对应 `TileOPs-vLLM-0.35.0.xlsx` 的「候选清单」原行号。单击类名查看 vLLM 定版源码，单击候选算子查看 TileOPs 原始规格。L、D、A 是原表未单列的线性层、GDN 与分页注意力入口。短横线表示没有接入实验组。未覆盖项记录接口建议，不能据此认定已实现或有提速。
+C02 到 C46 对应 `TileOPs-vLLM-0.35.0.xlsx` 的「候选清单」原行号。单击类名查看 vLLM 定版源码，单击候选算子查看 TileOPs 原始规格。L、D、A、E 是原表未单列的线性层、GDN、分页注意力与词表查找入口。短横线表示没有接入实验组。未覆盖项记录接口建议，不能据此认定已实现或有提速。
 
 模型为 Qwen3.8-27B 的纯文本路径。48 层 GDN 与 16 层 GQA 共用稠密 MLP。类名 Qwen3MoeMLP 在这里不涉及专家路由，C15、C28、C39 均无 MoE 性能证据。C27 是编码器注意力，C38 是静态 sink，均与 A01 分开。C06 和 C11 的权重语义不同。模型使用的 Qwen3_5RMSNorm 是 GemmaRMSNorm 的导入别名。
 
@@ -32,6 +32,7 @@ C02 到 C46 对应 `TileOPs-vLLM-0.35.0.xlsx` 的「候选清单」原行号。�
 | D02 | opt-in | decode+conv<br>随单步 GDN 解码可选启用 | [`causal_conv1d_update`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py) | [CausalConv1dUpdateFwdOp](https://github.com/tile-ai/TileOPs/blob/a9005291323f93374b4e3fd85eeec63ebd44fff7/src/tileops/manifest/spec/mamba.yaml#L197) | 直接读写带槽距的历史状态，使用返回的激活，保留原生预填充 | BF16、卷积宽度 4、无偏置、SiLU。核对通道步长、乘积舍入与填充槽 | 卷积前检查 fallback，确认每步只更新一次 |
 | L07 | native | —<br>保留原生 | [`MergedColumnParallelLinear.in_proj_ba`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/linear.py) | GEMMFwdOp | 独立实验已覆盖小 N，插件尚未纳入 | W[96,5120]，需独立选择小 N 内核 | 保留双流，对照单开 QKVZ 和同时开启 BA 的关键路径及 B1/B4 吞吐 |
 | L08 | native | —<br>保留原生 | [`ParallelLMHead`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/vocab_parallel_embedding.py) | GEMMFwdOp | 定位实际词表投影调用，仅替换矩阵乘，保留 logits 处理和采样 | W[248320,5120]，需核对 padding 与 logits 精度 | 核对词表范围和生成顺序 |
+| E01 | opt-in | embedding<br>文本词表查找 | [`VocabParallelEmbedding.forward`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/vocab_parallel_embedding.py#L545-L549) | [EmbeddingFwdOp](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/src/tileops/manifest/spec/indexing.yaml#L3) | 在 TP1 的 long 转换前直接查表，保留原生权重加载和 LM head | 连续 int32 ID，BF16 原始权重 [248320,5120]，不启用 max_norm | 检查重复和边界 ID、权重别名、逐元素一致性、预填充命中和 B1–4 图捕获 |
 
 ## 发布范围内的其他入口（本阶段不验收性能）
 

@@ -31,6 +31,14 @@ have not been validated.
 | `gqa` | CUSTOM backend extending FlashAttention | Upstream TileOPs reads physical pages directly | A01 |
 | `silu` | SiluAndMul OOT | Opt-in SwiGLU probe | C02 |
 | `norm` | GemmaRMSNorm OOT | Opt-in zero-centered RMSNorm probe | C11 |
+| `embedding` | VocabParallelEmbedding OOT | Text token lookup with contiguous int32 IDs and the original BF16 table | E01 |
+
+Use `select("embedding")` before constructing the single-process LLM to test
+the embedding route alone. It reads vLLM's validated text IDs directly. The
+guard requires a contiguous 248320 × 5120 table, the unquantized TP1 method
+and no LoRA or speculative decoding. The LM head and weight loader stay native.
+The default selection is unchanged. See [E01 validation](ops/EMBEDDING.md) for
+lookup latency and end-to-end throughput.
 
 The linear adapters wrap the unquantized method on individual layers and leave the
 native weight loader in place. Unsupported calls take the saved implementation. We
@@ -59,7 +67,8 @@ The CUSTOM backend slot must be free. The original REPORT and PROFILE predate th
 
 The tested stack is Linux x86-64, Python 3.12, driver 610.57.04,
 PyTorch 2.14.0+cu132, TileLang 0.1.16, vLLM 0.35.0, and TileOPs commit
-`a8c7e9ac391ac448aaa05ae2ce3baec8f03d3f78` for direct GQA.
+`a8c7e9ac391ac448aaa05ae2ce3baec8f03d3f78` for direct GQA and
+`92e532a891e5df870cb5b29765bf578951c72b88` for embedding.
 The benchmark uses the TileOPs CI image and overlays the pinned vLLM wheel with
 `--no-deps`. This keeps the native and plugin stacks identical. Its preinstalled
 dependencies differ from vLLM's declared pins, including TileLang. A clean
@@ -69,7 +78,7 @@ environment and install TileOPs separately. The wheel does not bundle the kernel
 ```bash
 # Inside an environment with the tested vLLM and TileOPs runtime
 python -m pip wheel --no-deps --no-build-isolation . -w dist
-python -m pip install --no-deps dist/tileops_vllm-0.1.0.dev2+contracts-py3-none-any.whl
+python -m pip install --no-deps dist/tileops_vllm-0.1.0.dev3+embedding-py3-none-any.whl
 python -c "import tileops, vllm, tileops_vllm; print(vllm.__version__)"
 ```
 
@@ -139,6 +148,7 @@ bash bench/container.sh results/eager decode "$all" gemm+proj gemm proj gqa gdn 
 python bench/compare.py results/native/native.json results/eager/*.json
 
 bash bench/container.sh results/graph-base native --graph --repeat 10
+bash bench/container.sh results/embedding embedding --graph --repeat 15
 bash bench/container.sh results/graph gemm+proj --graph --repeat 10
 bash bench/container.sh results/graph "$all" --graph --gqa --repeat 10
 bash bench/container.sh results/graph decode --graph

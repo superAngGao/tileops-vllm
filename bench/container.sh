@@ -11,7 +11,10 @@ shift
 : "${1:?provide at least one mode}"
 mkdir -p "$output"
 echo "c1d271311e83a8272ef2b596f28f1145599dde26acdcc38046bb306fc762475b  $WHEEL" | sha256sum -c -
-test "$(git -C "$TILEOPS_SRC" rev-parse HEAD)" = a8c7e9ac391ac448aaa05ae2ce3baec8f03d3f78
+case "$(git -C "$TILEOPS_SRC" rev-parse HEAD)" in
+    a8c7e9ac391ac448aaa05ae2ce3baec8f03d3f78|92e532a891e5df870cb5b29765bf578951c72b88) ;;
+    *) echo "Use a tested TileOPs revision from README.md" >&2; exit 1 ;;
+esac
 test -f "$MODEL/config.json"
 docker run --rm --gpus "device=$GPU" --shm-size=8g --entrypoint bash \
   -e VLLM_ENABLE_V1_MULTIPROCESSING=0 -e VLLM_NO_USAGE_STATS=1 \

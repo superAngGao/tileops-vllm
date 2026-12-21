@@ -31,6 +31,26 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "decode graph"):
             check_coverage(run)
 
+    def test_embedding_requires_all_captures_and_exact_lookup(self):
+        run = {
+            "mode": "embedding",
+            "graph": True,
+            "bench": {str(b): {"replays": 31} for b in (1, 4)},
+            "captured": {f"embedding/{b}": 1 for b in range(1, 5)},
+            "coverage": {
+                "calls": {"embedding/multi": 2},
+                "samples": {"embedding/multi": {"max_abs": 0}},
+            },
+        }
+        check_coverage(run)
+        run["captured"]["embedding/2"] = 0
+        with self.assertRaisesRegex(ValueError, "captured"):
+            check_coverage(run)
+        run["captured"]["embedding/2"] = 1
+        run["coverage"]["samples"]["embedding/multi"]["max_abs"] = 0.01
+        with self.assertRaisesRegex(ValueError, "exactly"):
+            check_coverage(run)
+
     def test_different_modes(self):
         with self.assertRaises(ValueError):
             compare({"mode": "native", "graph": True}, {"graph": False})

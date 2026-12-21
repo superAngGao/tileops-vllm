@@ -14,6 +14,10 @@ from vllm.model_executor.layers.linear import (
 )
 from vllm.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn as qwen
 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import ChunkGatedDeltaRule
+from vllm.model_executor.layers.vocab_parallel_embedding import (
+    UnquantizedEmbeddingMethod,
+    VocabParallelEmbedding,
+)
 
 from . import runtime
 
@@ -43,6 +47,65 @@ def supported():
         and cfg.parallel_config.pipeline_parallel_size == 1
         and torch.cuda.get_device_capability() == (9, 0)
     )
+
+
+@cache
+def embedding():
+    from tileops.indexing import EmbeddingFwdOp
+
+    return EmbeddingFwdOp()
+
+
+@VocabParallelEmbedding.register_oot
+class TileVocabEmbedding(VocabParallelEmbedding):
+    """Read the original table before the TP1 implementation casts IDs to long."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        cfg = get_current_vllm_config_or_none()
+        self._tile_embedding = (
+            self.tp_size == 1
+            and self.org_vocab_size == self.num_embeddings == 248320
+            and supported()
+            and cfg.lora_config is None
+            and cfg.speculative_config is None
+            and (
+                cfg.model_config.multimodal_config is None
+                or cfg.model_config.multimodal_config.language_model_only
+            )
+        )
+
+    def forward(self, input_):
+        if (
+            "embedding" not in runtime.active
+            or not self._tile_embedding
+            or type(self.quant_method) is not UnquantizedEmbeddingMethod
+            or torch.is_grad_enabled()
+            or input_.dtype != torch.int32
+            or not input_.is_cuda
+            or input_.ndim != 1
+            or not input_.numel()
+            or not input_.is_contiguous()
+        ):
+            return super().forward(input_)
+        weight = self.weight
+        if (
+            weight.shape != (248320, 5120)
+            or weight.dtype != torch.bfloat16
+            or weight.device != input_.device
+            or not weight.is_contiguous()
+        ):
+            return super().forward(input_)
+        # The text runner supplies validated vocabulary IDs. Never cache the
+        # parameter or synchronize on ID values during CUDA graph capture.
+        y = embedding()(input_, weight.detach())
+        if runtime.probing:
+            runtime.mark("embedding", input_.numel())
+        if runtime.checking:
+            native = super().forward
+            key = "embedding/single" if input_.numel() == 1 else "embedding/multi"
+            runtime.compare(key, y, lambda: native(input_))
+        return y
 
 
 @cache

@@ -27,6 +27,24 @@ def segments(nodes, start, stop, n):
         yield nodes[a + 1 : b]
 
 
+def embedding_summary(nodes, tiled):
+    """E01 is the complete prefix up to the first decoder RMSNorm."""
+    expected = ("embedding_kernel",) if tiled else ("direct_copy_kernel_cuda", "indexSelect")
+    lookup = nodes[: len(expected)]
+    if (
+        len(nodes) <= len(expected)
+        or "RMSNorm" not in nodes[len(expected)]["name"]
+        or any(marker not in row["name"] for marker, row in zip(expected, lookup, strict=True))
+    ):
+        raise ValueError("unexpected embedding graph prefix")
+    return {
+        "nodes": len(nodes),
+        "span_ms": (max(r["end_ns"] for r in nodes) - nodes[0]["start_ns"]) / 1e6,
+        "lookup_nodes": len(lookup),
+        "lookup_us": busy(lookup),
+    }
+
+
 def summarize(nodes, tiled):
     data = {
         "nodes": len(nodes),
@@ -68,7 +86,11 @@ def main():
     p.add_argument("attention", type=Path)
     p.add_argument("linear", type=Path, nargs="?")
     p.add_argument("--long", action="store_true")
+    p.add_argument("--embedding", action="store_true", help="Compare native and E01 traces")
     args = p.parse_args()
+    if args.embedding and args.linear:
+        p.error("Use exactly two trace directories for --embedding")
+    summary = embedding_summary if args.embedding else summarize
     result = {}
     for batch in (1,) if args.long else (1, 4):
         group = {}
@@ -82,7 +104,7 @@ def main():
             if ids != ref:
                 raise ValueError("profiled outputs diverged")
             samples = [
-                summarize(
+                summary(
                     json.loads((path / f"nodes-{batch}-{step}.json").read_text()),
                     tag == "attention",
                 )
@@ -94,8 +116,9 @@ def main():
                     return {k: median([s[k] for s in series]) for k in series[0]}
                 return round(statistics.median(series), 5)
 
-            group[tag] = median(samples)
-            group[tag]["spans_ms"] = [round(s["span_ms"], 5) for s in samples]
+            key = "embedding" if args.embedding and tag == "attention" else tag
+            group[key] = median(samples)
+            group[key]["spans_ms"] = [round(s["span_ms"], 5) for s in samples]
         result[batch] = group
     print(json.dumps(result, indent=2))
 
