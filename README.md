@@ -10,6 +10,10 @@ No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` swi
 
 ## Scope
 
+The release target covers all entries in the [operator map](ops/README.md).
+This experimental wheel implements a subset. The [current validation plan](ops/NEXT.md)
+limits performance and integration measurements to Qwen3.8-27B text.
+
 The tested target uses the `qwen3_5_text` config, hidden size 5120, BF16 weights, TP1,
 PP1, text only and no quantization. The 64 dense blocks include 48 GDN and 16 GQA
 blocks. There are no routed experts, so this experiment has no MoE coverage.

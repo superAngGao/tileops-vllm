@@ -14,7 +14,9 @@ No other model or distributed execution has been qualified.
 
 ## Placement and coverage
 
-The CSV maps each operator ID to one decision. There are four opt-in paths,
+The CSV records the current adapter status. All 57 entries remain in the
+[release plan](NEXT.md). Only the Qwen text routes are in scope for
+model performance validation in this phase. There are four opt-in paths,
 five kernel-only candidates, eight unchanged integration
 paths, 34 retained native paths and six with no matched op. The categories
 describe the inventory. They do not count the additional kernels outside it.
