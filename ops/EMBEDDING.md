@@ -6,7 +6,7 @@
 
 在 [安装与运行示例](../README.md#environment-and-installation) 中，把创建 LLM 之前的选择改为 `select("embedding")`。单进程实验需要在导入 vLLM 前设置 `VLLM_ENABLE_V1_MULTIPROCESSING=0`。这一轮只开启 E01。
 
-[TileVocabEmbedding](../tileops_vllm/adapters.py) 通过 `VocabParallelEmbedding.register_oot` 接入，在 vLLM 转换索引类型之前传入原始 int32 ID。每次读取当前权重的共享存储视图，只缓存 Op 实例。权重加载、词表管理和输出投影仍由 vLLM 负责。
+[TileVocabEmbedding](../tileops_vllm/adapters/embedding.py) 通过 `VocabParallelEmbedding.register_oot` 接入，在 vLLM 转换索引类型之前传入原始 int32 ID。每次读取当前权重的共享存储视图，只缓存 Op 实例。权重加载、词表管理和输出投影仍由 vLLM 负责。
 
 - 已验证 Qwen3.8-27B 纯文本、TP1、PP1、BF16、未量化、无 LoRA 和推测解码。输入为一维连续 CUDA int32，词表为同设备连续 BF16，形状为 `[248320, 5120]`。
 - 未选择、配置或张量条件不满足、启用梯度时调用父类。依赖 vLLM 提供合法词表 ID，图捕获时不做同步范围检查。未验证外部任意 ID、混合模态和分布式推理。

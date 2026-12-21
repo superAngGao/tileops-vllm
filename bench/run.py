@@ -38,6 +38,9 @@ def run():
     args = p.parse_args()
     if args.repeat < 1:
         p.error("repeat must be positive")
+    profile = any(m in ("qwen27", "qwen27-text") for m in args.modes)
+    if profile and (len(args.modes) != 1 or not args.gqa):
+        p.error("Run qwen27 alone with --gqa in a fresh process")
     if "native" in args.modes:
         from importlib.metadata import entry_points
 
@@ -58,7 +61,8 @@ def run():
     if args.modes[0] != "native":
         from tileops_vllm import runtime, select
 
-        select(*args.modes[0].split("+"))
+        if not profile:
+            select(*args.modes[0].split("+"))
         runtime.probing = args.graph
     compilation = {}
     replays = []
@@ -94,7 +98,10 @@ def run():
         enable_prefix_caching=False,
         num_gpu_blocks_override=128,
         attention_config={"backend": "CUSTOM" if args.gqa else "FLASH_ATTN"},
-        additional_config={"gdn_prefill_backend": "triton"},
+        additional_config={
+            "gdn_prefill_backend": "triton",
+            **({"tileops_profile": args.modes[0]} if profile else {}),
+        },
     )
     tree = llm.collective_rpc("get_model_inspection")[0]
     (args.dest / "tree.txt").write_text(tree)
@@ -132,9 +139,10 @@ def run():
 
     for mode in args.modes:
         plugin = mode != "native"
+        control_mode = "off" if profile else mode
         print("START", mode, flush=True)
         if plugin:
-            llm.collective_rpc(control, args=(mode, True))
+            llm.collective_rpc(control, args=(control_mode, True))
             runtime.probing = False
         replays.clear()
         out = {
@@ -165,7 +173,7 @@ def run():
                         if not calls or runtime.captured[f"physical/{size}"] != calls:
                             raise RuntimeError(f"Physical GQA pages not verified for B{size}")
         if plugin:
-            out["coverage"] = llm.collective_rpc(control, args=(mode, False))[0]
+            out["coverage"] = llm.collective_rpc(control, args=(control_mode, False))[0]
         path = args.dest / (mode + ".json")
 
         def save(path=path, out=out):

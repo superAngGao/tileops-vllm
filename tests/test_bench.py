@@ -6,6 +6,18 @@ from tileops_vllm import register, runtime
 
 
 class Tests(unittest.TestCase):
+    def test_head_is_outside_graph_but_must_execute(self):
+        run = {
+            "mode": "head",
+            "graph": True,
+            "bench": {"1": {"replays": 31}, "4": {"replays": 31}},
+            "coverage": {"calls": {"head/(248320, 5120)/single": 1}},
+        }
+        check_coverage(run)
+        run["coverage"]["calls"].clear()
+        with self.assertRaisesRegex(ValueError, "no calls to head"):
+            check_coverage(run)
+
     def test_common_prefix_only(self):
         a = {"ids": [1, 2, 3], "logp": [-1, -2, -3]}
         b = {"ids": [1, 4, 3], "logp": [-1.5, -3, -5]}

@@ -54,7 +54,7 @@ def render():
             "模型为 Qwen3.8-27B 的纯文本路径。48 层 GDN 与 16 层 GQA 共用稠密 MLP。"
             "类名 Qwen3MoeMLP 在这里不涉及专家路由，C15、C28、C39 均无 MoE 性能证据。"
             "C27 是编码器注意力，C38 是静态 sink，均与 A01 分开。"
-            "C06 和 C11 的权重语义不同。模型使用的 Qwen3_5RMSNorm 是 GemmaRMSNorm 的导入别名。"
+            "C06 和 C11 的权重语义不同。NVIDIA 实现的 Qwen3_5RMSNorm 是独立模块，不能按通用模型的导入别名判断命中。"
         ),
     ]
     for title, items in [

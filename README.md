@@ -1,10 +1,29 @@
 # TileOPs for vLLM
 
+[Qwen3.8-27B 接入示例](examples/qwen27/README.md) · [Python 调用](examples/qwen27/generate.py) · [设计方案](ops/INTEGRATION.md)
+
+## 从源码运行 Qwen3.8-27B
+
+在已安装 vLLM 0.35.0、兼容版 TileOPs 和 setuptools ≥ 68 的 Linux 环境中执行。将最后一行的路径换成本地模型目录。
+
+```bash
+git clone --branch experiment/layout-local --single-branch https://github.com/superAngGao/tileops-vllm.git
+cd tileops-vllm
+python -m pip install --no-deps --no-build-isolation .
+python examples/qwen27/generate.py /path/to/Qwen3.8-27B
+```
+
+示例启用 `qwen27-text` 和 `CUSTOM` 注意力后端。实测环境为单张 H200、Python 3.12、BF16。完整 GDN 路径需要支持状态池和卷积历史更新的 TileOPs 实验构建，实际命中条件见[运行说明](examples/qwen27/README.md)。
+
+## Overview
+
 Experimental operator adapters for Qwen3.8-27B on a single H200. The wheel exposes a
 `vllm.general_plugins` entry point. vLLM loads it before constructing its own model.
 No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` switch is required.
 
-[H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters.py) · [Paged GQA](tileops_vllm/attention.py)
+[H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters/) · [Paged GQA](tileops_vllm/adapters/attention.py)
+
+[Integration design (中文)](ops/INTEGRATION.md) · [Explicit paged GQA selection](ops/INTEGRATION.md#attention-explicit) · [Qwen 27B operator review](ops/QWEN_REVIEW.md) · [Flash-Next fusion strategy](ops/FLASH_NEXT.md)
 
 [Operator map and proposed changes](ops/README.md) · [Layout risks and recommended changes](ops/BOUNDARIES.md) · [Local verification](ops/PROGRESS.md) · [Historical GDN patch](patches/tileops.patch)
 
@@ -12,10 +31,10 @@ No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` swi
 
 The release target covers all entries in the [operator map](ops/README.md).
 This experimental wheel implements a subset. The [current validation plan](ops/NEXT.md)
-limits performance and integration measurements to Qwen3.8-27B text.
+uses Qwen3.8-27B text for throughput and the image encoder for correctness checks.
 
 The tested target uses the `qwen3_5_text` config, hidden size 5120, BF16 weights, TP1,
-PP1, text only and no quantization. The 64 dense blocks include 48 GDN and 16 GQA
+PP1 and no quantization. The 64 dense blocks include 48 GDN and 16 GQA
 blocks. There are no routed experts, so this experiment has no MoE coverage.
 Use a dedicated process for the experiment. Production serving, speculative decoding,
 training, prefix caching, distributed execution, long contexts and torch.compile
@@ -32,11 +51,17 @@ have not been validated.
 | `silu` | SiluAndMul OOT | Opt-in SwiGLU probe | C02 |
 | `norm` | GemmaRMSNorm OOT | Opt-in zero-centered RMSNorm probe | C11 |
 | `embedding` | VocabParallelEmbedding OOT | Text token lookup with contiguous int32 IDs and the original BF16 table | E01 |
+| `ba` | MergedColumnParallelLinear OOT | Only the GDN in_proj_ba projection, including vLLM's existing stream selection | L07 |
+| `head` | ParallelLMHead OOT | BF16 vocabulary projection, before logits processing and sampling | L08 |
+| `gated` | QwenGatedDeltaNetAttention callback or RMSNormGated OOT | BF16 GDN SiLU gate after RMSNorm | C12 |
+| `patch` | Conv3dLayer OOT | Single-position visual patch projection with GEMM and bias | C17 |
+| `rotary` | ApplyRotaryEmb OOT | Visual Q/K rotation using the original cos and sin tables | C14 |
+| `vision` | MMEncoderAttention OOT | Packed non-causal visual attention with one or two images | C27 |
 
 Use `select("embedding")` before constructing the single-process LLM to test
 the embedding route alone. It reads vLLM's validated text IDs directly. The
 guard requires a contiguous 248320 × 5120 table, the unquantized TP1 method
-and no LoRA or speculative decoding. The LM head and weight loader stay native.
+and no LoRA or speculative decoding. The LM head is a separate group.
 The default selection is unchanged. See [E01 validation](ops/EMBEDDING.md) for
 lookup latency and end-to-end throughput.
 
@@ -54,6 +79,8 @@ patch targets the pinned reproduction only. See [local verification](ops/PROGRES
 Select the pointwise probes before model construction.
 
 ### Paged GQA
+
+Paged GQA is opt-in. Select `CUSTOM` explicitly to keep vLLM’s native backend selection intact. See [paged GQA configuration](ops/INTEGRATION.md#attention-explicit).
 
 Use TileOPs with [#3417](https://github.com/tile-ai/TileOPs/pull/3417) merged.
 Older builds can silently pack the entire KV pool. The adapter only changes reads.
@@ -77,12 +104,77 @@ environment and install TileOPs separately. The wheel does not bundle the kernel
 
 ```bash
 # Inside an environment with the tested vLLM and TileOPs runtime
-python -m pip wheel --no-deps --no-build-isolation . -w dist
-python -m pip install --no-deps dist/tileops_vllm-0.1.0.dev3+embedding-py3-none-any.whl
+python -m pip install --no-deps --no-build-isolation .
 python -c "import tileops, vllm, tileops_vllm; print(vllm.__version__)"
 ```
 
-The package registers automatically and defaults to `gemm` on eligible paths.
+### Default use
+
+Start vLLM as usual in the compatible environment above. The general plugin
+entry point runs automatically. No application import or `select()` call is
+required. Only eligible MLP GEMMs are enabled by default, via the linear
+PluggableLayer adapters. Standard engine settings may leave all calls native.
+
+```python
+from vllm import LLM
+
+llm = LLM(model=model_path, dtype="bfloat16")
+```
+
+### Qwen3.8-27B experimental profile
+
+Use `qwen27-text` for the tested text subset. It enables `gemm`, `proj`,
+`embedding`, `head`, `gqa`, `gdn`, `decode` and `conv`. The broader
+`qwen27` profile is experimental. It also enables BA, gated RMSNorm,
+SwiGLU, the Gemma probe and eligible visual calls. One of eight greedy
+chats diverged at token 5 with all text routes enabled.
+The general plugin reads it at construction. No call to `select` is needed.
+Choose `CUSTOM` only if the slot belongs to this plugin. Other backends keep
+their own KV reads and writes. Use a dedicated process for comparisons.
+
+```python
+from vllm import LLM
+
+llm = LLM(
+    model=model_path,
+    dtype="bfloat16",
+    language_model_only=True,
+    enforce_eager=True,
+    max_model_len=1024,
+    max_num_seqs=4,
+    max_num_batched_tokens=1024,
+    enable_prefix_caching=False,
+    additional_config={"tileops_profile": "qwen27-text", "gdn_prefill_backend": "triton"},
+    attention_config={"backend": "CUSTOM"},
+)
+```
+
+The profile still checks dtype, layout and the model configuration. The
+validation build includes local TileOPs changes for GDN. Check actual
+coverage before comparing throughput. The profile does not claim a speedup.
+The default remains limited to eligible MLP GEMMs.
+
+For [the 27B comparisons](ops/QWEN_REVIEW.md) use a fresh single-process
+engine for each run. Only the benchmark needs this setting. Install the
+plugin after collecting native results in a separate environment.
+
+```bash
+export VLLM_ENABLE_V1_MULTIPROCESSING=0
+# Without the plugin
+python bench/run.py /model baseline native --graph --repeat 7
+python bench/vision.py /model images-native native
+# With the plugin
+python bench/run.py /model results qwen27-text --gqa --graph --repeat 7
+python bench/compare.py baseline/native.json results/qwen27-text.json
+python bench/vision.py /model images-plugin patch+rotary+vision
+VLLM_ENABLE_V1_MULTIPROCESSING=1 python bench/worker.py /model baseline/native.json results/worker.json
+```
+
+### Optional single-process experiments
+
+`select()` replaces the active groups for this process, including the default
+`gemm` group. Leave the model profile unset when selecting individual groups.
+Paged GQA requires a separate engine backend choice, described below.
 The benchmark uses a single-process offline engine for counters, selection and graph
 replay instrumentation. To choose a combination, call `select` once before creating
 the engine. Start a fresh process to change a captured combination.

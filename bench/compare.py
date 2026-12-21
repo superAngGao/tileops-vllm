@@ -25,8 +25,15 @@ def check_coverage(run):
                 raise ValueError(f"no verified decode graph for batch {size}")
     if mode in ("native", "off"):
         return
-    for group in mode.split("+"):
-        if graph and group != "gdn":
+    groups = mode.split("+")
+    if mode == "qwen27-text":
+        groups = "gemm proj embedding gqa gdn decode conv head".split()
+    elif mode == "qwen27":
+        # NVIDIA's Qwen3_5RMSNorm is outside the GemmaRMSNorm OOT hook.
+        groups = "gemm proj ba embedding silu gated gqa gdn decode conv head".split()
+    for group in groups:
+        # LogitsProcessor runs after the graph, and GDN prefill runs eagerly.
+        if graph and group not in {"gdn", "head"}:
             for size in range(1, 5) if group == "embedding" else (1, 4):
                 if not run.get("captured", {}).get(f"{group}/{size}"):
                     raise ValueError(f"{group} was not captured for batch {size}")

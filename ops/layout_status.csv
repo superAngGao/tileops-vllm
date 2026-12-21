@@ -10,13 +10,13 @@ C07,SiluAndMulWithClamp,SiLUAndMulFwdOp,native,Clamping and row scaling have sep
 C08,NewGELU,GELUFwdOp,native,GELU variants require matching approximations. No text-path layout copy observed.
 C09,FastGELU,GELUFwdOp,native,GELU variants require matching approximations. No text-path layout copy observed.
 C10,LayerNorm,LayerNormFwdOp,native,"Weight offsets, residual behavior and TP communication differ across norms."
-C11,GemmaRMSNorm,RMSNormFwdOp + FusedAddRMSNormFwdOp,existing,Keep zero-centered probe and residual checks. No new layout conversion.
-C12,RMSNormGated,RMSNormGatedFwdOp,native,Keep fused gated normalization and its activation order. Dense group strides alone do not reproduce it.
+C11,GemmaRMSNorm,RMSNormFwdOp + FusedAddRMSNormFwdOp,existing,Gemma OOT probe. Not called by the NVIDIA Qwen3_5RMSNorm implementation.
+C12,RMSNormGated,RMSNormGatedFwdOp,opt-in,NVIDIA GDN callback or standalone BF16 normalization. Preserve quantized calls.
 C13,RotaryEmbeddingBase,RoPEFwdOp + RoPELlama31FwdOp + YaRNFwdOp,native,"Preserve positional variant, rotary subset and V. A fused writer must rotate K and write once."
-C14,ApplyRotaryEmb,RoPECosSinFwdOp,native,"Preserve positional variant, rotary subset and V. A fused writer must rotate K and write once."
+C14,ApplyRotaryEmb,RoPECosSinFwdOp,opt-in,Visual NeoX Q/K with full 72-wide rotation only.
 C15,GroupedTopk,FusedTopKFwdOp,native,"No experts in this text path. Keep routing, dispatch, reductions and quantization contracts."
 C16,Conv2dLayer,Conv2dFwdOp,native,No hot channels-last model inputs measured in text-only serving.
-C17,Conv3dLayer,Conv3dFwdOp,native,No hot channels-last model inputs measured in text-only serving.
+C17,Conv3dLayer,GEMMFwdOp,opt-in,One output per patch on the biased linear route only.
 C18,MHCPostOp,HyperConnectionPostFwdOp,native,No matching residual-stream calls measured. Do not expand broadcast views.
 C19,HCHeadOp,HyperConnectionHeadFwdOp,native,No matching residual-stream calls measured. Do not expand broadcast views.
 C20,MHCPreOp,HyperConnectionPreFwdOp,native,No matching residual-stream calls measured. Do not expand broadcast views.
@@ -26,7 +26,7 @@ C23,Mixer2RMSNormGated,RMSNormGatedFwdOp,native,Keep fused gated normalization a
 C24,NemotronLayerNorm1P,LayerNormFwdOp + FusedAddLayerNormFwdOp,native,"Weight offsets, residual behavior and TP communication differ across norms."
 C25,QuantFP8,FP8QuantPerTokenGroupFwdOp,kernel-only,Pitched concat inputs and FP8 per-group quantization. Verify split across a quant group. No quantized model routing.
 C26,ChunkGatedDeltaRule,GDNFwdOp,opt-in,"FP32 gates, int32 or int64 offsets, packed value-major WY prefill. Keep gather/scatter and unsupported layouts in vLLM."
-C27,MMEncoderAttention,GQADenseFwdOp + GQAVarlenFwdOp,native,No encoder calls. Need non-causal masks and per-sample boundaries before mapping.
+C27,MMEncoderAttention,GQAVarlenFwdOp,opt-in,Packed BF16 image sequences with original offsets. No decoder cache.
 C28,UnquantizedFusedMoEMethod,FusedMoEExpertsFwdOp + FusedMoEFwdOp,native,"No experts in this text path. Keep routing, dispatch, reductions and quantization contracts."
 C29,MulAndSilu,SiLUAndMulFwdOp,kernel-only,gate_last=True avoids exchanging projection halves. No Qwen call.
 C30,ReLUSquaredActivation,ReLUFwdOp + MulFwdOp,native,Composition of multiple operators. No matching fused call or measured copy.
@@ -54,6 +54,6 @@ L03,MergedColumnParallelLinear.in_proj_qkvz,GEMMFwdOp,existing,"Keep projected o
 L04,RowParallelLinear.out_proj,GEMMFwdOp,existing,Preserve separate B1 and B4 output projection experiments. Do not promote indiscriminately.
 L05,QKVParallelLinear.qkv_proj,GEMMFwdOp,existing,"Keep projected outputs as views, including QKVZ. No new weight layout."
 L06,RowParallelLinear.o_proj,GEMMFwdOp,existing,Preserve separate B1 and B4 output projection experiments. Do not promote indiscriminately.
-L07,MergedColumnParallelLinear.in_proj_ba,GEMMFwdOp,native,Separate small projection and vocabulary head. No extrapolation from L01-L06.
-L08,ParallelLMHead,GEMMFwdOp,native,Separate small projection and vocabulary head. No extrapolation from L01-L06.
+L07,MergedColumnParallelLinear.in_proj_ba,GEMMFwdOp,opt-in,GDN BA projection only. Preserve vLLM stream selection.
+L08,ParallelLMHead,GEMMFwdOp,opt-in,Unpadded TP1 BF16 LM head via quant_method.apply.
 E01,VocabParallelEmbedding.forward,EmbeddingFwdOp,opt-in,TP1 text only. Read contiguous int32 token IDs before the long cast. Reuse the unquantized BF16 table.

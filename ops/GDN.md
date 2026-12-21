@@ -77,13 +77,13 @@ vLLM 0.35.0、Qwen3.8-27B BF16 TP1，H200。加载真实权重后，用 `LLM.app
 | A_log | FP32 [48] | 48/48 | 不产生额外复制 |
 | dt_bias | BF16 [48] | 0/48 | 每次调用产生新的 FP32 结果 |
 
-[参数构造](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L834-L845) 中两者 dtype 的来源不同。[vLLM 原生内核](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_recurrent.py#L323-L330) 在加载参数后转 FP32。[插件](../tileops_vllm/adapters.py#L252-L253) 在调用 TileOPs 前转换，符合当前规格。旧 B1/B4 各 5 次回放、每次 48 层，每个递推区间均有一个带 LoadWithCast 的复制。独立对照取第一层两参数相加、写入同一目标，逐次转换与预先转换后复用的数值完全一致，5 次回放分别为 15 和 10 个节点，差异为每次一个类型转换节点。没有测量整机收益。
+[参数构造](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L834-L845) 中两者 dtype 的来源不同。[vLLM 原生内核](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_recurrent.py#L323-L330) 在加载参数后转 FP32。[插件](../tileops_vllm/adapters/gdn.py) 在调用 TileOPs 前转换，符合当前规格。旧 B1/B4 各 5 次回放、每次 48 层，每个递推区间均有一个带 LoadWithCast 的复制。独立对照取第一层两参数相加、写入同一目标，逐次转换与预先转换后复用的数值完全一致，5 次回放分别为 15 和 10 个节点，差异为每次一个类型转换节点。没有测量整机收益。
 
 建议优先在插件完成。权重加载、分片与设备放置完成后，捕获前生成每层独立的非持久 FP32 缓冲，保留原参数。48 层共 9216 字节有效载荷。权重重载时按原地址刷新，设备、布局或地址变化时重新检查图的有效性。不要在模型构造时缓存尚未加载的初值。不影响每个 token 都变化的 g 和 beta，C26 另查。
 
 ## C26 预填充的门精度与吐词分歧
 
-vLLM 0.35.0 在进入 Triton GDN 之前准备门。D02 实测的纯预填充命中 [gdn_prefill_conv](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/ops/gdn_prefill_conv.py#L79-L109)，直接输出 FP32 门。分开执行卷积与后处理时由 [fused_post_conv_prep](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py#L149-L164) 计算对数衰减 g 和更新强度 beta，两个结果均为 FP32。它们随 token 变化，无法像 dt_bias 一样预先缓存。[TileOPs 规格](https://github.com/tile-ai/TileOPs/blob/97dff3e4d/src/tileops/manifest/spec/linear_attention.yaml#L101-L113) 将两者与 QKV 绑定到同一 dtype，所以 [旧适配器](../tileops_vllm/adapters.py#L147-L158) 在这里做 BF16 舍入。[状态提取与写回](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2325-L2346) 由调用方负责。
+vLLM 0.35.0 在进入 Triton GDN 之前准备门。D02 实测的纯预填充命中 [gdn_prefill_conv](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/ops/gdn_prefill_conv.py#L79-L109)，直接输出 FP32 门。分开执行卷积与后处理时由 [fused_post_conv_prep](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py#L149-L164) 计算对数衰减 g 和更新强度 beta，两个结果均为 FP32。它们随 token 变化，无法像 dt_bias 一样预先缓存。[TileOPs 规格](https://github.com/tile-ai/TileOPs/blob/97dff3e4d/src/tileops/manifest/spec/linear_attention.yaml#L101-L113) 将两者与 QKV 绑定到同一 dtype，所以 [旧适配器](../tileops_vllm/adapters/gdn.py) 在这里做 BF16 舍入。[状态提取与写回](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2325-L2346) 由调用方负责。
 
 H200，Qwen3.8-27B BF16 TP1，eager，禁用前缀缓存。[8 条提示](../bench/run.py#L9-L18) 分两批，每批 4 条。固定原生轨迹，逐层复用相同输入，分别克隆初始状态，统计 2 × 48 次调用相对于原生结果的相对 L2 中位数。另让每种方案独立生成最多 12 个 token，保持 Decode 原生，按整条生成前缀比较。门舍入对照将 FP32 转 BF16 再转回 FP32，保留 vLLM 原有的内核与输入类型。
 
@@ -115,7 +115,7 @@ H200，Qwen3.8-27B BF16 TP1，eager，禁用前缀缓存。[8 条提示](../benc
 
 ## D02 卷积历史由卷积更新
 
-当前 [插件](../tileops_vllm/adapters.py#L225-L236) 仍用 [vLLM 原生单步卷积](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2659-L2685)。卷积宽度为 4，卷积池保存各通道最近 3 个原始输入，递推池保存 GDN 矩阵状态。两者各自读写，不能让 D01 再更新一遍卷积历史。
+当前 [插件](../tileops_vllm/adapters/gdn.py) 仍用 [vLLM 原生单步卷积](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L2659-L2685)。卷积宽度为 4，卷积池保存各通道最近 3 个原始输入，递推池保存 GDN 矩阵状态。两者各自读写，不能让 D01 再更新一遍卷积历史。
 
 H200、Qwen3.8-27B、BF16、TP1、vLLM 0.35.0、eager、128 个缓存块。B1/B4 各用每请求 128 个输入 token，生成 4 个 token，无推测、无前缀缓存。步长单位为元素。
 

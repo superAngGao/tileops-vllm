@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 class DecodeTest(unittest.TestCase):
     def setUp(self):
         import torch
-        from tileops_vllm import adapters as ad
+        from tileops_vllm.adapters import gdn as ad
 
         self.t = torch
         self.ad = ad

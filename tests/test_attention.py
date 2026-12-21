@@ -11,7 +11,7 @@ class TestAttention(unittest.TestCase):
     def setUp(self):
         import torch
 
-        from tileops_vllm import attention as attn
+        from tileops_vllm.adapters import attention as attn
 
         self.torch = torch
         self.attn = attn

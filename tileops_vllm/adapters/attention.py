@@ -6,7 +6,7 @@ import torch
 from vllm.v1.attention.backend import AttentionType
 from vllm.v1.attention.backends.flash_attn import FlashAttentionBackend, FlashAttentionImpl
 
-from . import runtime
+from .. import runtime
 
 
 @cache
@@ -40,7 +40,7 @@ class TileAttentionBackend(FlashAttentionBackend):
         return TileAttention
 
 
-class TileAttention(FlashAttentionImpl):
+class TileAttention(runtime.QwenRoutes, FlashAttentionImpl):
     def forward(
         self,
         layer,
@@ -62,7 +62,7 @@ class TileAttention(FlashAttentionImpl):
             )
 
         if (
-            "gqa" not in runtime.active
+            not self._tile_enabled("gqa")
             or m is None
             or m.causal is not True
             or self.attn_type != AttentionType.DECODER

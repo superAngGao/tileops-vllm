@@ -1,20 +1,12 @@
-"""Opt-in probes for C02 and C11. Load only through select before constructing models."""
+"""Standalone gated and zero-centered RMSNorm adapters."""
 
 from functools import cache
 
-import torch
-from vllm.model_executor.layers.activation import SiluAndMul
-from vllm.model_executor.layers.layernorm import GemmaRMSNorm
+from vllm.model_executor.layers.layernorm import GemmaRMSNorm, RMSNormGated
 
-from . import runtime
-from .adapters import supported
-
-
-@cache
-def activation():
-    from tileops.elementwise import SiLUAndMulFwdOp
-
-    return SiLUAndMulFwdOp()
+from .. import runtime
+from ..compat import supported
+from .activation import eligible
 
 
 @cache
@@ -26,42 +18,54 @@ def norm(width, eps, add):
     return RMSNormFwdOp((width,), eps=eps, zero_centered=True)
 
 
-def eligible(x):
-    return (
-        x.is_cuda
-        and x.dtype == torch.bfloat16
-        and x.is_contiguous()
-        and not torch.is_grad_enabled()
-        and x.numel() > 0
-    )
+@cache
+def gated_norm(eps):
+    from tileops.norm import RMSNormGatedFwdOp
+
+    return RMSNormGatedFwdOp(eps=eps, norm_before_gate=True, activation="silu")
 
 
-@SiluAndMul.register_oot
-class TileSilu(SiluAndMul):
+@RMSNormGated.register_oot
+class TileGatedNorm(runtime.QwenRoutes, RMSNormGated):
+    """Only the standalone call. Do not split vLLM's fused GDN forward."""
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._candidate = supported()
+        self._candidate = (
+            supported()
+            and self.group_size is None
+            and self.norm_before_gate
+            and self.activation == "silu"
+        )
 
-    def forward_cuda(self, x):
+    def forward_cuda(self, x, z=None):
         native = super().forward_cuda
-        if not (
-            self._candidate
-            and "silu" in runtime.active
-            and eligible(x)
-            and x.ndim == 2
-            and x.size(-1) == 34816
+        if (
+            not self._candidate
+            or not self._tile_enabled("gated")
+            or not eligible(x)
+            or x.shape[1:] != (48, 128)
+            or z is None
+            or z.shape != x.shape
+            or z.dtype != x.dtype
+            or z.device != x.device
+            or z.stride(-1) != 1
+            or self.weight.shape != (128,)
+            or self.weight.dtype != x.dtype
+            or self.weight.device != x.device
+            or not self.weight.is_contiguous()
         ):
-            return native(x)
+            return native(x, z)
+        y = gated_norm(self.eps)(x, self.weight.detach(), None, z)
         if runtime.probing:
-            runtime.mark("silu", x.size(0))
-        y = activation()(x)
+            runtime.mark("gated", x.shape[0])
         if runtime.checking:
-            runtime.compare("silu/y", y, lambda: native(x))
+            runtime.compare("gated/y", y, lambda: native(x, z))
         return y
 
 
 @GemmaRMSNorm.register_oot
-class TileGemma(GemmaRMSNorm):
+class TileGemma(runtime.QwenRoutes, GemmaRMSNorm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._candidate = supported()
@@ -72,7 +76,7 @@ class TileGemma(GemmaRMSNorm):
         add = residual is not None
         if not (
             self._candidate
-            and "norm" in runtime.active
+            and self._tile_enabled("norm")
             and eligible(x)
             and width in (256, 5120)
             and x.ndim in (2, 3)

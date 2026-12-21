@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 class EmbeddingTest(unittest.TestCase):
     def setUp(self):
         import torch
-        from tileops_vllm import adapters as ad
+        from tileops_vllm.adapters import embedding as ad
 
         self.ad = ad
         self.t = torch

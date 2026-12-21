@@ -81,22 +81,22 @@ python bench/profile_summary.py results/native-trace results/attn-trace results/
 
 ## Adapter review
 
-* [GQA](tileops_vllm/attention.py#L69-L85) gathers the entire rectangular block table,
+* [GQA](tileops_vllm/adapters/attention.py) gathers the entire rectangular block table,
   including unused columns. The kernel wrapper then makes K and V contiguous.
   A longer maximum context can increase traffic even on a short request. Clamping an invalid
   live block ID could silently substitute an unrelated page. Validate live entries separately
   from padding in diagnostic runs. See the [single-pass experiment](https://github.com/superAngGao/tileops-vllm/blob/experiment/gqa-pack/PACK.md).
-* [GDN decode](tileops_vllm/adapters.py#L222-L263) gathers a 3 MiB state per active sequence per layer,
+* [GDN decode](tileops_vllm/adapters/gdn.py) gathers a 3 MiB state per active sequence per layer,
   then masks and scatters the result. That is a 12 MiB state for B4, before accounting for
   intermediate copies. The logical pool row includes padding. A direct kernel needs the true row stride,
   FP32 state, active slot IDs and a guarantee that slot zero is never written. The current code
   scatters the old value back for padded slots. Avoid re-running convolution on failure.
-* [GDN prefill](tileops_vllm/adapters.py#L138-L157) casts FP32 gate tensors to match BF16 queries.
+* [GDN prefill](tileops_vllm/adapters/gdn.py) casts FP32 gate tensors to match BF16 queries.
   The [native producer](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py#L216-L220)
   deliberately allocates both gates in FP32. The single changed poem does not isolate casting
   from differences in the reduction. Compare native, native with rounded gates, and TileOPs on
   the same hidden states before enabling this by default.
-* [Linear routing](tileops_vllm/adapters.py#L54-L95) uses shape and dtype checks but has no
+* [Linear routing](tileops_vllm/adapters/linear.py) uses shape and dtype checks but has no
   measured crossover by token count. The [default](tileops_vllm/runtime.py#L5) enables MLP
   GEMM alone even under eager. Single-request graph gains were measured for GEMM plus
   projections. These configurations should be evaluated separately.

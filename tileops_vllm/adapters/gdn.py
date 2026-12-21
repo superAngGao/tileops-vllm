@@ -1,177 +1,15 @@
-"""vLLM 0.35.0 only. Keep weight loading, collectives and bias handling in vLLM."""
+"""GDN prefill and pooled decode. Decide eligibility before mutating state."""
 
-from functools import cache
+from functools import cache, partial
 
 import torch
-from vllm import envs
-from vllm.config import get_current_vllm_config_or_none
 from vllm.forward_context import get_forward_context, is_forward_context_available
-from vllm.model_executor.layers.linear import (
-    MergedColumnParallelLinear,
-    QKVParallelLinear,
-    RowParallelLinear,
-    UnquantizedLinearMethod,
-)
+from vllm.model_executor.layers.linear import UnquantizedLinearMethod
 from vllm.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn as qwen
 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import ChunkGatedDeltaRule
-from vllm.model_executor.layers.vocab_parallel_embedding import (
-    UnquantizedEmbeddingMethod,
-    VocabParallelEmbedding,
-)
 
-from . import runtime
-
-MLP = {(34816, 5120), (5120, 17408)}
-PROJECTIONS = {(14336, 5120), (5120, 6144), (16384, 5120)}
-
-
-def supported():
-    cfg = get_current_vllm_config_or_none()
-    if cfg is None:
-        return False
-    mc = cfg.model_config
-    return (
-        not envs.VLLM_BATCH_INVARIANT
-        and (
-            mc.enforce_eager
-            or (
-                cfg.compilation_config.mode == 0
-                and cfg.compilation_config.cudagraph_mode.name == "FULL_DECODE_ONLY"
-            )
-        )
-        and mc.dtype == torch.bfloat16
-        and mc.quantization is None
-        and mc.hf_text_config.model_type == "qwen3_5_text"
-        and mc.hf_text_config.hidden_size == 5120
-        and cfg.parallel_config.tensor_parallel_size == 1
-        and cfg.parallel_config.pipeline_parallel_size == 1
-        and torch.cuda.get_device_capability() == (9, 0)
-    )
-
-
-@cache
-def embedding():
-    from tileops.indexing import EmbeddingFwdOp
-
-    return EmbeddingFwdOp()
-
-
-@VocabParallelEmbedding.register_oot
-class TileVocabEmbedding(VocabParallelEmbedding):
-    """Read the original table before the TP1 implementation casts IDs to long."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        cfg = get_current_vllm_config_or_none()
-        self._tile_embedding = (
-            self.tp_size == 1
-            and self.org_vocab_size == self.num_embeddings == 248320
-            and supported()
-            and cfg.lora_config is None
-            and cfg.speculative_config is None
-            and (
-                cfg.model_config.multimodal_config is None
-                or cfg.model_config.multimodal_config.language_model_only
-            )
-        )
-
-    def forward(self, input_):
-        if (
-            "embedding" not in runtime.active
-            or not self._tile_embedding
-            or type(self.quant_method) is not UnquantizedEmbeddingMethod
-            or torch.is_grad_enabled()
-            or input_.dtype != torch.int32
-            or not input_.is_cuda
-            or input_.ndim != 1
-            or not input_.numel()
-            or not input_.is_contiguous()
-        ):
-            return super().forward(input_)
-        weight = self.weight
-        if (
-            weight.shape != (248320, 5120)
-            or weight.dtype != torch.bfloat16
-            or weight.device != input_.device
-            or not weight.is_contiguous()
-        ):
-            return super().forward(input_)
-        # The text runner supplies validated vocabulary IDs. Never cache the
-        # parameter or synchronize on ID values during CUDA graph capture.
-        y = embedding()(input_, weight.detach())
-        if runtime.probing:
-            runtime.mark("embedding", input_.numel())
-        if runtime.checking:
-            native = super().forward
-            key = "embedding/single" if input_.numel() == 1 else "embedding/multi"
-            runtime.compare(key, y, lambda: native(input_))
-        return y
-
-
-@cache
-def gemm():
-    from tileops.gemm import GEMMFwdOp
-
-    return GEMMFwdOp(trans_b=True)
-
-
-class _LinearMixin:
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        method = self.quant_method
-        if type(method) is not UnquantizedLinearMethod or self.tp_size != 1 or not supported():
-            return
-        shape = tuple(self.weight.shape)
-        if shape not in MLP | PROJECTIONS:
-            return
-        group = "gemm" if shape in MLP else "proj"
-        original = method.apply
-
-        def apply(layer, x, bias=None):
-            weight = layer.weight
-            if (
-                group not in runtime.active
-                or bias is not None
-                or x.ndim != 2
-                or x.shape[0] == 0
-                or tuple(weight.shape) != shape
-                or x.shape[1] != shape[1]
-                or x.dtype != torch.bfloat16
-                or weight.dtype != x.dtype
-                or not x.is_cuda
-                or x.device != weight.device
-                or not x.is_contiguous()
-                or not weight.is_contiguous()
-                or torch.is_grad_enabled()
-            ):
-                return original(layer, x, bias)
-            if runtime.probing:
-                runtime.mark(group, x.shape[0])
-            y = gemm()(x, weight.detach())
-            if runtime.checking:
-                runtime.compare(
-                    f"{group}/{shape}/{'single' if x.size(0) == 1 else 'multi'}",
-                    y,
-                    lambda: original(layer, x, bias),
-                )
-            return y
-
-        method.apply = apply
-
-
-@MergedColumnParallelLinear.register_oot
-class TileMerged(_LinearMixin, MergedColumnParallelLinear):
-    pass
-
-
-@RowParallelLinear.register_oot
-class TileRow(_LinearMixin, RowParallelLinear):
-    pass
-
-
-@QKVParallelLinear.register_oot
-class TileQKV(_LinearMixin, QKVParallelLinear):
-    pass
+from .. import runtime
+from ..compat import supported
 
 
 @cache
@@ -186,7 +24,7 @@ def gdn(offsets_dtype):
 
 
 @ChunkGatedDeltaRule.register_oot
-class TileChunk(ChunkGatedDeltaRule):
+class TileChunk(runtime.QwenRoutes, ChunkGatedDeltaRule):
     def __init__(self):
         super().__init__()
         self._supported = supported()
@@ -195,7 +33,7 @@ class TileChunk(ChunkGatedDeltaRule):
         native = super().forward_native
         if (
             not self._supported
-            or "gdn" not in runtime.active
+            or not self._tile_enabled("gdn")
             or kw.get("aiter_prefill_metadata") is not None
             or any(
                 kw.get(name) is None
@@ -296,12 +134,76 @@ def _decode_slots(indices, n):
     return result
 
 
+_GATE_ARGS = frozenset(
+    (
+        "x",
+        "z",
+        "out",
+        "weight",
+        "out_proj",
+        "eps",
+        "num_v_heads",
+        "head_v_dim",
+        "norm_before_gate",
+        "activation",
+    )
+)
+
+
+def _gated_projection(native, profile, **args):
+    """NVIDIA passes x and out as the same buffer. Only its plain BF16 path is eligible."""
+    groups = runtime.active if profile is None else profile
+    if "gated" not in groups or args.keys() != _GATE_ARGS:
+        return native(**args)
+    x, z, w = args["x"], args["z"], args["weight"]
+    if (
+        type(args["out_proj"].quant_method) is not UnquantizedLinearMethod
+        or torch.is_grad_enabled()
+        or not x.is_cuda
+        or args["out"] is not x
+        or x.shape[1:] != (6144,)
+        or not x.shape[0]
+        or not x.is_contiguous()
+        or z.shape != x.shape
+        or z.stride(-1) != 1
+        or w.shape != (128,)
+        or not w.is_contiguous()
+        or any(t.dtype != torch.bfloat16 or t.device != x.device for t in (x, z, w))
+        or args["num_v_heads"] != 48
+        or args["head_v_dim"] != 128
+        or args["norm_before_gate"] is not True
+        or args["activation"] != "silu"
+    ):
+        return native(**args)
+    from .norm import gated_norm
+
+    y = gated_norm(args["eps"])(x.view(-1, 48, 128), w.detach(), None, z.view(-1, 48, 128)).view_as(
+        x
+    )
+    if runtime.probing:
+        runtime.mark("gated", x.size(0))
+    if runtime.checking:
+        runtime.compare("gated/packed", y, lambda: native(**{**args, "out": torch.empty_like(x)}))
+    return x.copy_(y)
+
+
 @qwen.QwenGatedDeltaNetAttention.register_oot
-class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
+class TileRecurrent(runtime.QwenRoutes, qwen.QwenGatedDeltaNetAttention):
     """Replace non-speculative recurrence and optionally the preceding decode convolution."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # The NVIDIA model injects its own callable instead of invoking self.norm.
+        callback = self._fused_gdn_gated_rms_norm
+        if (
+            callback is not None
+            and getattr(callback, "__module__", None) == "vllm.models.qwen3_5.nvidia.model"
+            and getattr(callback, "__name__", None) == "_fused_gdn_gated_rms_norm_quant"
+            and supported()
+        ):
+            self._fused_gdn_gated_rms_norm = partial(
+                _gated_projection, callback, self._tile_profile
+            )
         self._tile_decode = (
             supported()
             and not self.use_replayssm
@@ -315,7 +217,7 @@ class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
         n = attn_metadata.num_actual_tokens
         indices = attn_metadata.non_spec_state_indices_tensor
         if (
-            "decode" not in runtime.active
+            not self._tile_enabled("decode")
             or not self._tile_decode
             or n <= 0
             or attn_metadata.spec_sequence_masks is not None
@@ -378,7 +280,7 @@ class TileRecurrent(qwen.QwenGatedDeltaNetAttention):
         weight = w.view(w.shape[0], w.shape[2])
         update = None
         if (
-            "conv" in runtime.active
+            self._tile_enabled("conv")
             and history.shape == (pool.shape[0], 10240, 3)
             and history.stride()[1:] == (1, 10240)
             and history.stride(0) >= 30720
