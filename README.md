@@ -21,6 +21,7 @@ python -m pip install --no-deps --no-build-isolation .
 用两张空闲 H200 运行 [Flash-Next](examples/flash_next/generate.py)。请将路径改成本地完整权重目录。原生对照和模型插件各启一个独立进程。
 
 ```bash
+export VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS=30
 python examples/flash_next/generate.py /path/to/Qwen3.8-Flash-Next --native
 python examples/flash_next/generate.py /path/to/Qwen3.8-Flash-Next
 ```
