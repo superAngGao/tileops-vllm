@@ -1,6 +1,44 @@
 # Qwen3.8-Flash-Next 跨模块融合
 
-设计讨论稿。按 TileOPs `92e532a8` 和 vLLM 0.35.0 `4cc0dd4c` 的 NVIDIA 路径核对源码，未做 GPU 接入测试。这里讨论的是 `qwen4_exp_text` 的四路残差、GDN、索引稀疏注意力（QSA）与 MoE，和 27B 稠密模型分开验收。
+## 当前实现
+
+安装适配包后，显式传入 `model_class_overrides=flash_next_overrides()` 选择[模型子类](../tileops_vllm/models/qwen3_8_flash_next/model.py)。该选择仅用于独立实验进程。vLLM 0.35.0 在 [ModelConfig.registry](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/model.py#L1250-L1278) 内调用 `ModelRegistry.register_model`，注册在当前进程持续生效。安装或导入包不会覆盖原生模型。
+
+保留 checkpoint 的 `Qwen4ExpForConditionalGeneration` 键。vLLM 依赖它识别 [PLE 表](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/engram.py#L20-L40) 和[混合缓存配置](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/models/config.py#L1587-L1605)。另起架构名会绕开这些配置。模型复用原生权重加载器、调度、分页注意力、卷积与递推状态管理。
+
+[TileGatedResidual](../tileops_vllm/models/qwen3_8_flash_next/layers.py) 仅替换四路残差的独立 `mix`，把归一化、低秩投影、门控混合和注入 logits 交给一个 TileOPs 算子。
+
+- 首层没有待合并的残差。PLE 层先物化上层残差，再加 PLE。两处都直接调用 `mix`。原始配置中对应层索引 0 和 1。
+- 加载完成后从合并权重中取前 324 行，去掉尾部填充，复制后只将前 320 行除以 4。最后 4 行保留原值，vLLM 在 `combine` 或 `combine_and_mix` 时缩放注入 logits。派生权重不写入 checkpoint。
+- 仅对 SM90 且至少 132 个 SM、纯文本、无量化 BF16、Eager、TP1/2、PP1、单行连续输入启用。LoRA、推测解码、HC 或 MoE 序列并行均走原生。普通层与 MLP 保留 `combine_and_mix`。末层保留原生 mixer。
+- [整模复测命令](../README.md#从源码安装) 分进程加载同一 checkpoint。示例检查每个 Worker 的调用计数，防止静默回退。
+
+### 双 H200 整模验证
+
+使用 Qwen3.8-Flash-Next 原始 BF16 权重，共 48 层、131 个分片。vLLM 0.35.0、PyTorch 2.14.0+cu132、TileLang 0.1.16，TP2、Eager、纯文本、PLE 磁盘卸载、最大序列长度 512。插件路径模型加载占每卡约 117.97 GiB。原生进程未安装插件。插件进程通过 [示例](../examples/flash_next/generate.py) 调用 `get_model_inspection`，在预热后和生成后分别读取两个 Worker 的计数。
+
+| 输入 | 逐位置匹配的 token |
+|---|---:|
+| What is 17 times 23? | 16 / 16 |
+| 用一句话介绍北京。 | 16 / 16 |
+| The capital of Japan is | 16 / 16 |
+
+每条输入单独生成，贪心采样，最多 16 个 token。两个 Worker 的第 0、1 层计数都从 2 增至 47。每条输入预填充产生首个 token，随后 15 次单步解码，三条输入共 45 次。此次对照只检验短序列的 token 一致性和实际调用情况，未评估整模吞吐量或长上下文精度。
+
+### H200 单层对照
+
+运行 `python bench/flash_next_mix.py /path/to/Qwen3.8-Flash-Next`。使用两层 checkpoint 权重，每层 16 组随机 BF16 输入，每次比较混合值、注入 logits 和同一分支输出合并后的四路残差。每项计时取 3 轮中位数，每轮预热 8 次、计时 100 次。
+
+| 层索引 | 混合最大绝对差 | 最低余弦相似度 | 原生 / TileOPs Eager (µs) | 原生 / TileOPs Graph (µs) |
+|---|---:|---:|---:|---:|
+| 0 | 0.03125 | 0.9999942 | 44.05 / 153.53 | 8.13 / 10.04 |
+| 1 | 0.0078125 | 0.9999946 | 43.76 / 146.99 | 8.12 / 10.11 |
+
+32 组注入 logits 和合并残差均逐元素一致。混合值存在舍入差异。CUDA Event 测得的 Eager 时间包含提交间隙。Graph 仅回放单层算子。两种模式下本次测量均慢于原生，当前只用于接入验证。
+
+## 后续融合范围
+
+以下按 TileOPs `92e532a8` 和 vLLM 0.35.0 `4cc0dd4c` 的 NVIDIA 源码分析。其余候选融合尚未启用。
 
 ## 现有 Layer OOT 能覆盖哪些融合
 
@@ -61,6 +99,6 @@
 
 1. 用单层真实形状的 BF16 权重和 vLLM 中间张量，先测单请求、单 token 的普通解码。根据 [TileOPs 模型限制](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/models/qwen3_8_flash_next/model.py#L17-L24) 选择 SM90 且至少 132 个 SM。先测无状态 mix，再测 GDN。分别在独立状态副本上运行，写入前决定回退，写入后禁止重试。
 2. 沿用 [单层测试](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/tests/models/test_qwen3_8_flash_next_fused.py#L27-L95) 的预填充、连续解码、重载和 CUDA Graph 回放，另加 vLLM 对照。核对有效输出、四路残差、未选槽不变和跨步状态。增加普通层接 PLE、普通层接末层等边界。实测延迟包含权重和状态适配的运行时成本。
-3. 若跨模块融合有收益，优先由模型插件组织实验。该类和 NVIDIA GatedResidual 目前是普通 nn.Module，[模型直接构造层](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L465-L476)。仓外原型通过 [ModelRegistry](https://docs.vllm.ai/en/v0.35.0/contributing/model/registration/) 注册独立实验模型，复用 vLLM 模块、加载器与缓存管理，仅改造相关层和返回值消费点。保留原架构作为基线。没有证据表明需要替换 Platform 或 Worker。
+3. 若跨模块融合有收益，优先由模型插件组织实验。该类和 NVIDIA GatedResidual 目前是普通 nn.Module，[模型直接构造层](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L465-L476)。仓外原型通过 [ModelRegistry](https://docs.vllm.ai/en/v0.35.0/contributing/model/registration/) 显式选择实验模型，复用 vLLM 模块、加载器与缓存管理，仅改造相关层和返回值消费点。保留原架构作为基线。没有证据表明需要替换 Platform 或 Worker。
 
-第一轮不承诺整模单卡、TP/EP、混批、推测解码或端到端收益。模型级约定由接入仓协调，通用算子和设备分派留给 TileOPs。
+其他候选融合仍须分别验证。模型级约定由接入仓协调，通用算子和设备分派留给 TileOPs。

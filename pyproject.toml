@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tileops-vllm"
-version = "0.1.0.dev5+qwen27"
-description = "Experimental out-of-tree TileOPs kernels for vLLM"
+version = "0.1.0.dev6+flashnext"
+description = "TileOPs operator adapters and experimental Flash-Next model for vLLM"
 requires-python = ">=3.12"
 dependencies = ["vllm==0.35.0"]
 

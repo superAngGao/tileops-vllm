@@ -1,21 +1,39 @@
 # TileOPs for vLLM
 
-[Qwen3.8-27B 接入示例](examples/qwen27/README.md) · [Python 调用](examples/qwen27/generate.py) · [设计方案](ops/INTEGRATION.md)
+[Flash-Next 模型接入](ops/FLASH_NEXT.md) · [Qwen3.8-27B 接入示例](examples/qwen27/README.md) · [Python 调用](examples/qwen27/generate.py) · [设计方案](ops/INTEGRATION.md)
 
-## 从源码运行 Qwen3.8-27B
+## 模型级接入 · Qwen3.8-Flash-Next
 
-在已安装 vLLM 0.35.0、兼容版 TileOPs 和 setuptools ≥ 68 的 Linux 环境中执行。将最后一行的路径换成本地模型目录。
+本分支新增 [Flash-Next 模型子类](tileops_vllm/models/qwen3_8_flash_next/model.py)，通过 vLLM 的 `model_class_overrides` 显式启用。默认启动时保留原生模型。当前接入首层和 PLE 层的单 token 四路残差混合，GDN、QSA、MoE 和缓存管理由 vLLM 执行。[接口与验证范围](ops/FLASH_NEXT.md)
+
+双 H200、TP2、BF16 Eager 下，3 条短输入的 48 个输出 token 与原生一致。当前混合算子单测慢于原生，模型路径仅供验证。
+
+## 从源码安装
+
+在已安装 vLLM 0.35.0、兼容版 TileOPs 和 setuptools ≥ 68 的 Linux 环境中执行。Flash-Next 需要 `tileops.sequence_modeling.GatedResidualMixFwdOp`。
 
 ```bash
-git clone --branch experiment/layout-local --single-branch https://github.com/superAngGao/tileops-vllm.git
+git clone --branch experiment/flash-next-model --single-branch https://github.com/superAngGao/tileops-vllm.git
 cd tileops-vllm
 python -m pip install --no-deps --no-build-isolation .
+```
+
+用两张空闲 H200 运行 [Flash-Next](examples/flash_next/generate.py)。请将路径改成本地完整权重目录。原生对照和模型插件各启一个独立进程。
+
+```bash
+python examples/flash_next/generate.py /path/to/Qwen3.8-Flash-Next --native
+python examples/flash_next/generate.py /path/to/Qwen3.8-Flash-Next
+```
+
+## 算子级接入 · Qwen3.8-27B
+
+```bash
 python examples/qwen27/generate.py /path/to/Qwen3.8-27B
 ```
 
 示例启用 `qwen27-text` 和 `CUSTOM` 注意力后端。实测环境为单张 H200、Python 3.12、BF16。完整 GDN 路径需要支持状态池和卷积历史更新的 TileOPs 实验构建，实际命中条件见[运行说明](examples/qwen27/README.md)。
 
-## Overview
+## Qwen3.8-27B overview
 
 Experimental operator adapters for Qwen3.8-27B on a single H200. The wheel exposes a
 `vllm.general_plugins` entry point. vLLM loads it before constructing its own model.

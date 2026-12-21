@@ -17,7 +17,7 @@
 
 **FlagGems 同时注册算子和模型。** [Platform Plugin](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/platform.py#L363-L369) 通过 [`get_attn_backend_cls()`](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/platform.py#L494-L534) 选择注意力后端，并指定 [Worker](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/worker/worker.py#L261-L302) 注册 OOT 算子。Worker 还可启用 [FlagGems](https://github.com/flagos-ai/FlagGems/blob/c6ad696e28d058abe579d70002e5beaddc241583/src/flag_gems/runtime/op_registrar.py#L264-L300)，在当前进程内替换指定设备上的 ATen 算子实现。[General Plugin](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/__init__.py#L247-L317) 注册模型及配置。
 
-**TileOPs 仅使用 [General Plugin](../pyproject.toml#L12-L13)。** 算子和层通过 OOT 接口注册，注意力后端通过 [`register_backend`](../tileops_vllm/__init__.py#L28-L37) 注册并由用户显式指定。模型专属融合计划通过 `ModelRegistry` 接入。vLLM 保留原生平台，TileOPs 在内部选择设备内核，避免重复分派。适配包不覆盖 ATen 实现，以免影响未接入的模块和原生回退路径。
+**TileOPs 的通用算子适配仅使用 [General Plugin](../pyproject.toml#L12-L13)。** 算子和层通过 OOT 接口注册，注意力后端通过 [`register_backend`](../tileops_vllm/__init__.py#L28-L37) 注册并由用户显式指定。模型专属融合通过 `ModelRegistry` 接入。vLLM 保留原生平台，TileOPs 在内部选择设备内核，避免重复分派。适配包不覆盖 ATen 实现，以免影响未接入的模块和原生回退路径。
 
 <a id="hooks"></a>
 
@@ -39,7 +39,7 @@
 
 **保留既有模型结构时，优先替换通用组件。** 同一适配器可供多个模型复用。如果层支持 Layer OOT，且融合后输入、输出和状态约定不变，适配器就可以直接调用层内融合算子。
 
-**需要按模型重组计算时，通过 ModelRegistry 注册自定义模型。** 例如，Flash-Next 将投影结果直接合入四路残差，需要同时调整投影和残差的消费方式。这段逻辑写在模型的前向代码中，通用适配器不按模型名选择融合策略。
+**需要按模型重组计算时，通过 ModelRegistry 注册自定义模型。** 例如，Flash-Next 的四路残差混合位于普通模块内，模型子类可直接替换该模块。若进一步融合投影和残差注入，还需要同时调整投影和残差的消费方式。这段逻辑写在模型的前向代码中，通用适配器不按模型名选择融合策略。
 
 ### PyTorch 注册与 vLLM 注册的分工
 
@@ -67,7 +67,7 @@ TileOPs 根据非组合算子的规格生成 [PyTorch 自定义算子](https://g
 
 ![适配包按通用适配器和模型策略分目录](figures/tileops-package.svg)
 
-vLLM 通过 [pyproject.toml](../pyproject.toml#L12-L13) 中的入口加载适配包。模型插件目录为后续计划。
+vLLM 通过 [pyproject.toml](../pyproject.toml#L12-L13) 中的入口加载适配包。模型子类在显式选择后由 vLLM 延迟加载。
 
 ```toml
 [project.entry-points."vllm.general_plugins"]
@@ -115,36 +115,35 @@ if not AttentionBackendEnum.CUSTOM.is_overridden():
 
 ## 4. 模型插件示例 · Flash-Next
 
-Flash-Next 的 [DecoderLayer](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L199-L245) 直接继承 `nn.Module`，没有 Layer OOT 入口。拟在自定义解码层内组织融合，复用原生 Embedding、末端归一化和 LM Head。
+Flash-Next 的 [DecoderLayer](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L199-L245) 直接继承 `nn.Module`，没有 Layer OOT 入口。模型子类沿用原生解码层，只在首层和 PLE 层替换单独调用的四路残差混合。普通层继续合并上一步的残差并执行下一次混合。
 
 ![Flash-Next 的模型注册、解码层分支、残差消费和原生组件复用](figures/tileops-flash-next.svg)
 
-GDN 层支持 OOT。[融合 GDN](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/src/tileops/_ops/sequence_modeling/gated_decode.py#L155-L210) 已含输入投影、卷积、递推和门控归一化，须在输入投影前分流。投影与四路残差注入需要外层的状态，由解码层组织。[QSA](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/qsa.py#L1001-L1056) 保留原生分页读写。
+### 保留原架构名，显式选择模型实现
 
-### 注册独立实验架构
-
-按官方[仓外模型注册](https://docs.vllm.ai/en/v0.35.0/contributing/model/registration/#out-of-tree-models)与[自定义模型实现指南](https://docs.vllm.ai/en/v0.35.0/contributing/model/basic/)，用类路径延迟导入。以下为拟议接口，模型类尚未实现。
+vLLM 按架构名识别 PLE 和混合缓存。这里保留 `Qwen4ExpForConditionalGeneration`，由 [model_class_overrides](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/model.py#L1250-L1278) 在引擎和 Worker 中调用 [ModelRegistry.register_model](https://docs.vllm.ai/en/v0.35.0/contributing/model/registration/#out-of-tree-models)。该选项供开发验证使用，覆盖在进程内有效。原生对照单独启动。
 
 ```python
-# tileops_vllm/__init__.py
-def register():
-    from vllm import ModelRegistry
-    # 通用组件注册后，增加实验架构
-    ModelRegistry.register_model(
-        "TileOpsFlashNextForCausalLM",
-        "tileops_vllm.models.qwen3_8_flash_next.model:"
-        "TileOpsFlashNextForCausalLM",
-    )
+from vllm import LLM
+from tileops_vllm.models import flash_next_overrides
+
+llm = LLM(
+    model="/path/to/Qwen3.8-Flash-Next",
+    model_class_overrides=flash_next_overrides(),
+    language_model_only=True, tensor_parallel_size=2, enforce_eager=True,
+    engram_config={"disk_offload": True},
+    max_model_len=512, max_num_seqs=1, gpu_memory_utilization=0.95,
+)
 ```
 
-[原生实现](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L298-L371)将 MoE 输出留到下一层或末层合并，[TileOPs](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/models/qwen3_8_flash_next/layers.py#L451-L515) 可在当层合并。提前合并必须同步调整消费端，否则会重复注入。首轮保留原生三元组，两层连续解码后对齐残差再比较。
+[模型子类](../tileops_vllm/models/qwen3_8_flash_next/model.py) 沿用 vLLM 权重加载器。[混合层](../tileops_vllm/models/qwen3_8_flash_next/layers.py) 只预缩放低秩投影权重。注入 logits 在 vLLM 合并残差时除以 4。GDN、QSA、MoE 和跨层残差传递保持原生。
 
 <a id="tests"></a>
 
 ### 验证进度
 
-27B 推荐配置 `qwen27-text` 在 H200 多进程复测中，8 条对话的输出 token 均与原生一致。此前[全开实验](QWEN_REVIEW.md)有 1 条续诗分歧。Flash-Next 仍处于设计阶段。
+27B 的 `qwen27-text` 配置在 H200 多进程复测中，8 条对话的输出 token 均与原生一致。此前[全开实验](QWEN_REVIEW.md)有 1 条续诗分歧。Flash-Next 的验证范围与限制见[模型接入记录](FLASH_NEXT.md)。
 
-### Qwen3.8-27B 示例实现
+### 示例实现
 
-[superAngGao/tileops-vllm · experiment/layout-local](https://github.com/superAngGao/tileops-vllm/tree/experiment/layout-local)
+[superAngGao/tileops-vllm · experiment/flash-next-model](https://github.com/superAngGao/tileops-vllm/tree/experiment/flash-next-model)
