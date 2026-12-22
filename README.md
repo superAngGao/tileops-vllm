@@ -2,6 +2,10 @@
 
 [Flash-Next 模型接入](ops/FLASH_NEXT.md) · [Qwen3.8-27B 接入示例](examples/qwen27/README.md) · [Python 调用](examples/qwen27/generate.py) · [设计方案](ops/INTEGRATION.md)
 
+## 模型级接入 · Qwen3.8-27B
+
+在[算子级示例](examples/qwen27/README.md)中加 `--model-plugin`，显式选择 [27B 模型子类](tileops_vllm/models/qwen3_8/model.py)。单卡 BF16 纯文本推理时，MLP 一次收到至少 2048 行输入才尝试融合 Gate/Up 投影和 SiLU 乘法。短输入和常规解码沿用原有算子路径。安装包不会自动切换模型。
+
 ## 模型级接入 · Qwen3.8-Flash-Next
 
 本分支新增 [Flash-Next 模型子类](tileops_vllm/models/qwen3_8_flash_next/model.py)，通过 vLLM 的 `model_class_overrides` 显式启用。默认启动时保留原生模型。当前接入首层和 PLE 层的单 token 四路残差混合，GDN、QSA、MoE 和缓存管理由 vLLM 执行。[接口与验证范围](ops/FLASH_NEXT.md)

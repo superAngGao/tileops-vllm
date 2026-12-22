@@ -1,6 +1,6 @@
-# Qwen3.8-27B 算子级接入
+# Qwen3.8-27B 接入
 
-本例使用 vLLM 内置模型和原始权重。安装包声明一个 General Plugin，加载时注册 13 个 OOT 类和一个独立的注意力后端。模型仍由 vLLM 构造，TileOPs 负责算子计算。没有自定义模型、Platform、Worker 或 ATen 覆盖。
+默认使用 vLLM 内置模型和原始权重。安装包声明一个 General Plugin，加载时注册 13 个 OOT 类和一个独立的注意力后端。模型仍由 vLLM 构造，TileOPs 负责算子计算。默认保留内置模型，按需启用下文的模型插件。
 
 ## 安装与调用
 
@@ -11,9 +11,9 @@ python -m pip install --no-deps --no-build-isolation .
 python examples/qwen27/generate.py /path/to/Qwen3.8-27B "请用一句话解释 KV Cache 的作用。"
 ```
 
-已测试环境为 Python 3.12、PyTorch 2.14.0+cu132 和 TileLang 0.1.16。安装包仅包含适配器。完整 GDN 路径依赖支持 FP32 门、设备端序列偏移、带槽距状态池和卷积历史更新的 TileOPs 实验构建。普通发布版的实际覆盖可能较少。分页 GQA 需要支持交错 KV 直接读取的版本。
+已测试环境为 Python 3.12、PyTorch 2.14.0+cu132 和 TileLang 0.1.16。安装包包含适配器和可选模型实现。完整 GDN 路径依赖支持 FP32 门、设备端序列偏移、带槽距状态池和卷积历史更新的 TileOPs 实验构建。普通发布版的实际覆盖可能较少。分页 GQA 需要支持交错 KV 直接读取的版本。
 
-[调用代码](generate.py) 只使用 vLLM API。两个配置分别控制算子范围和注意力后端。
+[调用代码](generate.py) 默认使用 vLLM 内置模型。两个配置分别控制算子范围和注意力后端。
 
 ```python
 additional_config={"tileops_profile": "qwen27-text", "gdn_prefill_backend": "triton"},
@@ -21,6 +21,28 @@ attention_config={"backend": "CUSTOM"},
 ```
 
 vLLM 自动发现包，无需手动调用 `register()`、`select()` 或设置 `TILEOPS=1`。请确保其他插件没有占用 `CUSTOM`。未指定配置时，默认仅对合格的 MLP 投影启用 TileOPs。
+
+## 可选的模型级融合
+
+```bash
+python examples/qwen27/generate.py /path/to/Qwen3.8-27B --model-plugin "$(cat long_prompt.txt)"
+```
+
+[模型入口](../../tileops_vllm/models/__init__.py)向 vLLM 0.35.0 的 `LLM` 传入 `model_class_overrides=qwen27_overrides()`。这个开发接口会在进程内注册同名架构 `Qwen3_5ForConditionalGeneration`，请在不同进程运行基线和插件。权重目录和模型配置保持原样。
+
+[模型子类](../../tileops_vllm/models/qwen3_8/model.py)复用原有 64 层中的各个投影及其权重加载器。[MLP](../../tileops_vllm/models/qwen3_8/layers.py) 在合格输入上直接调用 `GEMMFwdOp(trans_b=True, activation="silu_and_mul")`，然后调用原有 Down 投影。按每次调度实际传给 MLP 的行数判断，至少 2048 行才尝试融合。示例允许每步调度 4096 个 token。短提示也能生成文本，但不会触发这项融合。可用 `llm.collective_rpc("get_model_inspection")` 核对 `tile27_layers` 和 `tile27_calls`，预热也会计数。
+
+请求调度、分块预填充、KV Cache 和 GDN 状态管理沿用 vLLM。解码继续用 `FULL_DECODE_ONLY`。PDL 取决于具体 CUDA 内核及其启动方式，模型注册本身不保证 PDL。
+
+### 三组对照
+
+在同一张 H200 上依次启动三个独立进程。使用完整权重，关闭前缀缓存，分别输入 512、2048、4096 个 token。每个长度默认运行 5 次，每次贪心生成 128 个 token。脚本会检查模型类和融合调用次数，记录输入摘要、输出 token ID、预填充和解码耗时。按 `n`、`seed` 和 `prompt_hash` 对齐结果，比较 `ids`。对比 `oot` 和 `model` 可以单独看 MLP 改动的影响。
+
+```bash
+for mode in native oot model; do
+    python bench/qwen27_model.py "$mode" "$mode.jsonl" --model /path/to/Qwen3.8-27B
+done
+```
 
 ## 对照设计阅读代码
 

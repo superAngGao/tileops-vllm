@@ -1,4 +1,4 @@
-"""Generate text using the installed general plugin and vLLM's built-in Qwen model."""
+"""Generate text using the installed general plugin with optional dense 27B model fusion."""
 
 import argparse
 
@@ -9,15 +9,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", help="Local Qwen3.8-27B checkpoint directory")
     parser.add_argument("prompt", nargs="?", default="请用一句话解释 KV Cache 的作用。")
+    parser.add_argument(
+        "--model-plugin",
+        action="store_true",
+        help="Enable the 27B model path. At least 2048 scheduled rows trigger MLP fusion.",
+    )
     args = parser.parse_args()
+    options = {}
+    if args.model_plugin:
+        from tileops_vllm.models import qwen27_overrides
+
+        options["model_class_overrides"] = qwen27_overrides()
 
     llm = LLM(
         model=args.model,
         dtype="bfloat16",
         language_model_only=True,
-        max_model_len=1024,
+        max_model_len=4224 if args.model_plugin else 1024,
         max_num_seqs=4,
-        max_num_batched_tokens=1024,
+        max_num_batched_tokens=4096 if args.model_plugin else 1024,
         gpu_memory_utilization=0.70,
         enable_prefix_caching=False,
         compilation_config={
@@ -27,6 +37,7 @@ def main():
         },
         attention_config={"backend": "CUSTOM"},
         additional_config={"tileops_profile": "qwen27-text", "gdn_prefill_backend": "triton"},
+        **options,
     )
     result = llm.chat(
         [{"role": "user", "content": args.prompt}],

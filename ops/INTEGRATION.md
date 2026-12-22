@@ -113,7 +113,15 @@ if not AttentionBackendEnum.CUSTOM.is_overridden():
 
 <a id="model"></a>
 
-## 4. 模型插件示例 · Flash-Next
+## 4. 模型插件示例
+
+### Qwen3.8-27B
+
+[单卡实现](../examples/qwen27/README.md)通过 `model_class_overrides=qwen27_overrides()` 选择 27B 子类。它保留 vLLM 的解码层和权重加载，只在 MLP 输入达到 2048 行时尝试把 Gate/Up 投影与门控激活合并。短输入和常规解码仍走已注册的算子。对照时分别启动原生、仅 OOT、OOT 加模型融合三个进程。
+
+模型注册保留引擎调度和缓存管理。CUDA [PDL](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/programmatic-dependent-launch.html) 由相邻内核的启动和同步决定。例如 H200 上 FlashInfer 的 Gemma RMSNorm 默认允许 PDL。替换下游 GEMM 后，能否提前启动仍取决于该 GEMM 的实现。
+
+### Flash-Next
 
 Flash-Next 的 [DecoderLayer](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L199-L245) 直接继承 `nn.Module`，没有 Layer OOT 入口。模型子类沿用原生解码层，只在首层和 PLE 层替换单独调用的四路残差混合。普通层继续合并上一步的残差并执行下一次混合。
 
@@ -142,7 +150,7 @@ llm = LLM(
 
 ### 验证进度
 
-27B 的 `qwen27-text` 配置在 H200 多进程复测中，8 条对话的输出 token 均与原生一致。此前[全开实验](QWEN_REVIEW.md)有 1 条续诗分歧。Flash-Next 的验证范围与限制见[模型接入记录](FLASH_NEXT.md)。
+27B 的算子级 `qwen27-text` 配置在 H200 多进程复测中，8 条对话的输出 token 均与原生一致。此前[全开实验](QWEN_REVIEW.md)有 1 条续诗分歧。Flash-Next 的验证范围与限制见[模型接入记录](FLASH_NEXT.md)。
 
 ### 示例实现
 
