@@ -80,7 +80,7 @@ vLLM 在主仓中维护 [FlashAttention](https://github.com/vllm-project/vllm/bl
 
 例如，普通 H200 文本因果注意力会先检查 FlashAttention。在部分 SM100 因果场景中，FlashInfer 排在前面。引擎随后[过滤不兼容实现](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/platforms/cuda.py#L430-L527)，检查头维、页大小、类型和具体注意力特性。由此可以解释一个容易误判的实验结果。即使在同一台机器上分别证明原生和插件后端都能独立运行，也不能推导出自动模式会选择插件。后者还要求插件有机会进入候选列表。
 
-### 3.2 FlagGems 的两个入口分别承担什么职责
+### 3.2 FlagOS 插件的两个入口分别承担什么职责
 
 [FlagGems 项目对三个仓库的说明](https://github.com/flagos-ai/FlagGems-vllm#relationship-with-flaggems-and-vllm-plugin-fl)区分了通用 PyTorch 算子库、面向 vLLM 的专用算子库 FlagGems-vllm，以及负责接入的 vllm-plugin-FL。真正向引擎声明入口的是第三个包。下文核对插件提交 `7f0e595`，其 [README](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/README.md#L12-L18) 标注 main 对应 vLLM 0.24.0。以下比较的是职责划分，具体实现不能假定与 0.35.0 兼容。
 
@@ -98,7 +98,7 @@ fl = "vllm_fl:register_model"
 
 第二个入口 [register_model](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/__init__.py#L247-L317) 负责模型和配置适配。
 
-TileOPs 与 FlagGems 都需要在 vLLM 仓外独立交付算子。我们可以复用通用插件承载多种注册的做法。是否还要使用平台入口，则取决于谁需要控制设备与进程。TileOPs 已经能够依据[调用设备和目标](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/src/tileops/backend/_dispatch.py#L71-L95)选择具体内核。当前目标是让同一组算子适配逻辑尽可能复用这种选择能力，因而先保留 vLLM 原有的平台和 Worker。
+TileOPs 和 FlagGems 都支持多种硬件。是否使用 Platform Plugin，取决于接入方是否需要改变 vLLM 的运行方式。TileOPs 根据[调用设备和目标](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/src/tileops/backend/_dispatch.py#L71-L95)选择内核。通用适配包只通过 General Plugin 注册算子、层和注意力后端，沿用 vLLM 的原生 Worker、编译策略和 KV Cache 管理。27B 示例通过 vLLM 的配置接口选择 CUDA Graph 模式和注意力后端。
 
 <a id="general"></a>
 

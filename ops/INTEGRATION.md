@@ -14,25 +14,23 @@
 
 ### 其他算子库的接入方式
 
-[FlashAttention 和 FlashInfer](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/platforms/cuda.py#L154-L179) 的适配和后端选择逻辑由 vLLM 主仓维护。[FlagGems](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/pyproject.toml#L36-L40) 与 TileOPs 最接近，两者都通过仓外插件接入。
+[FlashAttention 和 FlashInfer](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/platforms/cuda.py#L154-L179) 的适配和后端选择逻辑由 vLLM 主仓维护。FlagGems 与 TileOPs 都通过仓外插件接入，区别在于插件承担的职责。
 
-**FlagGems 同时注册算子和模型。** [Platform Plugin](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/platform.py#L363-L369) 通过 [`get_attn_backend_cls()`](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/platform.py#L494-L534) 选择注意力后端，并指定 [Worker](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/worker/worker.py#L261-L302) 注册 OOT 算子。Worker 还可启用 [FlagGems](https://github.com/flagos-ai/FlagGems/blob/c6ad696e28d058abe579d70002e5beaddc241583/src/flag_gems/runtime/op_registrar.py#L264-L300)，在当前进程内替换指定设备上的 ATen 算子实现。[General Plugin](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/__init__.py#L247-L317) 注册模型及配置。
-
-**TileOPs 的通用算子适配仅使用 [General Plugin](../pyproject.toml#L12-L13)。** 算子和层通过 OOT 接口注册，注意力后端通过 [`register_backend`](../tileops_vllm/__init__.py#L28-L37) 注册并由用户显式指定。当前示例通过 `ModelRegistry` 接入模型专属融合。vLLM 保留原生平台，TileOPs 在内部选择设备内核，避免重复分派。适配包不覆盖 ATen 实现，以免影响未接入的模块和原生回退路径。
+**FlagOS 插件**[提供两个入口](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/pyproject.toml#L36-L40)。在常规加速器上，[Platform Plugin](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/platform.py#L363-L369) 负责[选择注意力后端](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/platform.py#L494-L534)并指定 [WorkerFL](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/worker/worker.py#L261-L302)。WorkerFL 注册 OOT 算子，还可按配置启用 [FlagGems](https://github.com/flagos-ai/FlagGems/blob/c6ad696e28d058abe579d70002e5beaddc241583/src/flag_gems/runtime/op_registrar.py#L264-L300) 替换部分 ATen 实现。[General Plugin](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/__init__.py#L247-L317) 负责注册模型和配置。
 
 <a id="hooks"></a>
 
 ### vLLM 如何调用仓外实现
 
-[General Plugin](https://docs.vllm.ai/en/v0.35.0/design/plugin_system/) 提供集中注册入口。vLLM 启动时从 `vllm.general_plugins` 发现适配包，在模型构造前调用 `tileops_vllm.register()`。各进程在此集中调用下列注册接口。
+**TileOPs 采用轻量接入。** 适配包只替换选定的计算，沿用 vLLM 的原生 Worker、编译策略和 KV Cache 管理。TileOPs 内部按设备选择内核，无需定制 vLLM 平台。
 
-**算子与层。** [CustomOp.register_oot](https://docs.vllm.ai/en/v0.35.0/design/custom_op/#register-a-new-customop-in-oot-device-plugins) 和 [PluggableLayer.register_oot](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/custom_op.py#L32-L100) 按原类名注册子类。模型照常构造原类，vLLM 在构造时返回仓外实例。前者按平台分派前向方法，后者允许定制层内方法或子模块。
+**启动时集中注册。** vLLM 通过 [General Plugin](https://docs.vllm.ai/en/v0.35.0/design/plugin_system/) 发现[通用包入口](../pyproject.toml#L12-L13)，在构造模型前调用 [`tileops_vllm.register()`](../tileops_vllm/__init__.py#L7-L37)。适配包注册算子、层和注意力后端，保留原生 ATen 实现。
 
-例如，模型仍构造 `SiluAndMul()`。插件注册后，vLLM 创建 `TileSilu` 实例，由它判断本次调用能否交给 TileOPs。
+**构造模型时选择算子与层。** [CustomOp.register_oot](https://docs.vllm.ai/en/v0.35.0/design/custom_op/#register-a-new-customop-in-oot-device-plugins) 和 [PluggableLayer.register_oot](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/custom_op.py#L32-L100) 按原类名注册子类。例如，模型仍调用 `SiluAndMul()`，vLLM 构造 `TileSilu`。执行时，适配器按输入条件调用 TileOPs 或回退到原生实现。
 
-**专用内核与后端。** [register_linear_kernel](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/kernels/linear/__init__.py#L1438-L1494) 将实现加入对应平台的量化或混合精度候选表。[register_backend](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/registry.py#L360-L424) 登记注意力后端，Attention 层根据引擎选中的后端创建执行对象。
+**线性层与注意力。** [register_linear_kernel](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/kernels/linear/__init__.py#L1438-L1494) 面向量化或混合精度内核。27B 的 BF16 投影通过层级 OOT 接入。分页 GQA 通过 [register_backend](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/registry.py#L360-L424) 注册，用户显式选择 `CUSTOM`。vLLM 分配并写入 KV Cache，TileOPs 按原页表读取和计算。
 
-**模型。** [ModelRegistry.register_model](https://docs.vllm.ai/en/v0.35.0/contributing/model/registration/#out-of-tree-models) 将架构名映射到模型类。选中该架构后，vLLM 构造插件提供的模型，由模型决定哪些组件复用原生调用、哪些计算直接交给 TileOPs。
+**按需启用模型融合。** [27B 示例](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/examples/qwen27/generate.py#L18-L25)通过 `model_class_overrides` 指定模型子类。vLLM 调用 [ModelRegistry.register_model](https://docs.vllm.ai/en/v0.35.0/contributing/model/registration/#out-of-tree-models) 注册该类。启用融合后，vLLM 仍按[原生 CUDA 平台配置](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/platforms/cuda.py#L372-L373)选择 Worker，模型子类只调整 MLP 前向计算。
 
 <a id="design"></a>
 
