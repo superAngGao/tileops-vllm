@@ -1,4 +1,8 @@
-# TileOPs for vLLM
+# TileOPs for vLLM · 通用算子适配
+
+本分支面向 TileOPs 主仓，独立提供 General Plugin、CustomOp 和 PluggableLayer 的 OOT 注册、分页注意力后端、输入检查与原生回退。只安装本包即可使用现有 vLLM 模型。模型子类、融合阈值和 FX 策略由 [NV 后端分支](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/README.md) 维护。
+
+当前实现保留原有 CUDA、SM90 和 27B 验证限制。注册入口可复用，其他硬件仍需验证具体算子、布局和注意力实现。
 
 [Qwen3.8-27B 接入示例](examples/qwen27/README.md) · [Python 调用](examples/qwen27/generate.py) · [设计方案](ops/INTEGRATION.md)
 
@@ -7,7 +11,7 @@
 在已安装 vLLM 0.35.0、兼容版 TileOPs 和 setuptools ≥ 68 的 Linux 环境中执行。将最后一行的路径换成本地模型目录。
 
 ```bash
-git clone --branch experiment/layout-local --single-branch https://github.com/superAngGao/tileops-vllm.git
+git clone --branch integration/operators --single-branch https://github.com/superAngGao/tileops-vllm.git
 cd tileops-vllm
 python -m pip install --no-deps --no-build-isolation .
 python examples/qwen27/generate.py /path/to/Qwen3.8-27B
@@ -23,7 +27,7 @@ No model registration, worker subclass, checkpoint conversion or `TILEOPS=1` swi
 
 [H200 results and limitations](REPORT.md) · [CUPTI profile](PROFILE.md) · [Adapter code](tileops_vllm/adapters/) · [Paged GQA](tileops_vllm/adapters/attention.py)
 
-[Integration design (中文)](ops/INTEGRATION.md) · [Explicit paged GQA selection](ops/INTEGRATION.md#attention-explicit) · [Qwen 27B operator review](ops/QWEN_REVIEW.md) · [Flash-Next fusion strategy](ops/FLASH_NEXT.md)
+[Integration design (中文)](ops/INTEGRATION.md) · [Explicit paged GQA selection](ops/INTEGRATION.md#attention-explicit) · [Qwen 27B operator review](ops/QWEN_REVIEW.md)
 
 [Operator map and proposed changes](ops/README.md) · [Layout risks and recommended changes](ops/BOUNDARIES.md) · [Local verification](ops/PROGRESS.md) · [Historical GDN patch](patches/tileops.patch)
 

@@ -1,8 +1,8 @@
 # TileOPs 算子库接入 vLLM 的接口与执行语义
 
-本文以 vLLM 0.35.0 和 tileops-vllm `ef4b53f` 为实现基线，讨论两个需要一起解决的问题。第一，怎样让已有模型在不改变权重、调度和缓存管理的前提下使用 TileOPs。第二，当一个融合内核把本应由下一层执行的计算提前做完时，怎样让两个调用方对同一份状态达成一致。
+本文记录 vLLM 0.35.0 上的接入实验。算子级数据以 `tileops-vllm` 的 `ef4b53f` 为基线。模型级示例说明 Qwen3.8-27B 如何在保留原权重和缓存管理的前提下调整 MLP 前向。
 
-本文建议以独立的 Python 包交付适配逻辑。对输入、输出和状态更新约定不变的计算，沿用 vLLM 的模型类，在原有调用位置替换实现。对改变这些约定的融合，由模型插件显式组织前向。Qwen3.8-27B 已有第一类实现。Qwen3.8-Flash-Next 用于说明第二类设计，尚无该模型在 vLLM 上的接入实测。下文把两者的证据分开陈述。
+通用适配通过独立 Python 包交付，计划迁入 TileOPs 主仓。各硬件后端维护 FX 图改写和模型级适配，其中 NVIDIA 后端由 TileOPs 主仓维护。本文保留早期算子级实验的环境和数据。当前实现与迁移计划见[技术路线](INTEGRATION.md#plan)，另附 [27B 双路径示例](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/examples/qwen27/README.md)。
 
 [使用约定](#requirements) · [扩展入口](#hooks) · [已有方案](#libraries) · [27B 实现](#general) · [分页 GQA](#attention-auto) · [模型融合](#model) · [实验与验收](#tests)
 
@@ -64,7 +64,9 @@ MoE 也有多条入口。[插件指南](https://github.com/vllm-project/vllm/blo
 
 [register_backend](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/registry.py#L360-L424) 解决从名称到实现类的映射。引擎如何挑选这个名称由另一段代码决定。相同接口还可用 `is_mamba=True` 访问独立的 Mamba 注册表。[Mamba 层](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/abstract.py#L94-L108)按声明类型取得后端，但具体层仍可自行调用卷积与递推函数。扩展元数据处理不会自动改写这些函数。跨实例传输 KV 则属于 [KVConnectorFactory](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/distributed/kv_transfer/kv_connector/factory.py#L27-L60) 的职责，本地分页读取无需介入传输。
 
-### 2.5 编译期能改写哪些计算
+### 2.5 Fusion Pass 与后端策略
+
+在支持编译的模型中，后端可以将稳定的局部子图替换为 TileOPs 调用。PyTorch 注册使算子可出现在 FX 图中。后端负责定义匹配模式、适用条件和替换函数。vLLM 接收 Pass，按配置将其加入编译流程。具体见[FX 实验](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/ops/FX.md)和[仓库分工](INTEGRATION.md#plan)。
 
 [CompilationConfig.inductor_passes](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/compilation.py#L742-L747) 可以在编译过程中接入额外图变换。要融合两个相邻模块，目标 Pass 必须同时看到所需运算、输入以及输出的所有使用者。若上游把一段计算折叠为不透明算子，或在 Pass 执行前已切开计算图，源码里相邻的两行代码就可能无法匹配。验证图改写时要同时记录 Pass 是否运行、匹配了多少个位置、最终执行了哪个内核。Eager 不经过这一步。CUDA Graph 只会回放捕获的操作，回放成功本身不能证明某条编译规则生效。
 
@@ -94,7 +96,7 @@ fl = "vllm_fl:register_model"
 
 在常规加速器路径上，[register](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/__init__.py#L154-L183) 返回 PlatformFL 的类路径。这个平台在[更新配置时指定 WorkerFL](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/platform.py#L363-L369)，并且实现了[注意力后端选择](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/platform.py#L494-L536)。沿着 [Worker 初始化](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/worker/worker.py#L245-L308)再往下看，才会看到 [register_oot_ops](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/ops/custom_ops.py#L73-L147) 对算子和层的注册，以及按配置执行的 `flag_gems.enable` 或 `only_enable`。前者影响类构造，后者影响 PyTorch 分派。部分设备有单独路径，例如 ARM CPU 可以保留 vLLM 原生平台。
 
-第二个入口 [register_model](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/__init__.py#L247-L317) 负责模型和配置适配。以 [Flash-Next 的注册代码](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/patches/qwen3_8_flash_next.py#L232-L274)为例，它先处理配置别名，再将模型架构映射到插件实现，同时衔接元数据和编译边界。这里既有公开的模型注册调用，也修改了引擎内部表。采用同样设计时，需要分别估算维护模型前向和跟踪这些内部变更的成本。
+第二个入口 [register_model](https://github.com/flagos-ai/vllm-plugin-FL/blob/7f0e595a1918f72e1692ce3c4c66e93786bf5c68/vllm_fl/__init__.py#L247-L317) 负责模型和配置适配。
 
 TileOPs 与 FlagGems 都需要在 vLLM 仓外独立交付算子。我们可以复用通用插件承载多种注册的做法。是否还要使用平台入口，则取决于谁需要控制设备与进程。TileOPs 已经能够依据[调用设备和目标](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/src/tileops/backend/_dispatch.py#L71-L95)选择具体内核。当前目标是让同一组算子适配逻辑尽可能复用这种选择能力，因而先保留 vLLM 原有的平台和 Worker。
 
@@ -198,34 +200,11 @@ state_view = pool[1:]
 
 <a id="model"></a>
 
-## 5. 模型插件怎样组织跨层融合
+## 5. 27B 的模型级融合
 
-### 5.1 用同一时刻的状态比较 Flash-Next
+[模型子类](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/tileops_vllm_nv/models/qwen3_8/model.py)先构造 vLLM 原模型，检查文本配置、层数、并行度和量化条件，再按层替换符合条件的 MLP。新 MLP 复用原来的投影和激活模块，保持权重名、加载路径和解码层输入输出。
 
-[TileOPs 的 Flash-Next 解码实现](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/models/qwen3_8_flash_next/layers.py#L451-L515)在当前层完成 MoE 输出向四路残差的注入，返回已更新的状态。[vLLM 的 NVIDIA 解码层](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L298-L371)返回三元组 `(hidden_states, mlp_out, injection)`，把最后一次注入推迟给后续消费者。这样下一层可以通过 [combine_and_mix](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/hyperconnection.py#L252-L277) 将合并与归一化一起执行。
-
-设 H 为注入前的四路状态，M 为 MoE 输出，J 为注入参数。下式用 vLLM 原有的 combine 表示合并，包括原实现的精度与舍入规则。它规定了应当在哪一个时刻比较两个实现。
-
-```text
-native_return = (H, M, J)
-H_ref         = combine(H, M, J)
-H_tile        = fused_layer(...)
-compare(H_tile, H_ref)
-```
-
-把 H_tile 与 H 直接比较，会把时序差异误判为数值误差。若当前层改为返回 `(H_tile, M, J)`，下一层就会再次消费 M。简单地把后两项设为空也不安全，下一层可能需要先合并再处理 PLE，[末层 mixer 和流水线边界](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L615-L665)也各自有消费约定。因此第一轮实验保留 vLLM 三元组，先验证没有待合并项的残差混合。后续若要提前注入，必须同步调整所有消费者，并计入失去原生合并与归一化融合的成本。
-
-### 5.2 何时需要把接入点前移
-
-[融合 GDN 解码算子](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/src/tileops/_ops/sequence_modeling/gated_decode.py#L155-L210)已经包含 QKVZ 与 BA 投影、卷积、递推和门控归一化。27B 的单步核心收到的是投影之后的结果。如果在同一位置接入完整融合，原有投影的开销已经发生，而且内核需要的原始输入也可能不再可用。首轮设计是在[输入投影之前](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L1453-L1486)分流，复用层级 OOT，保留原生输出投影。在写入任何历史之前，先确认权重顺序、门函数、状态布局及请求槽兼容。
-
-Flash-Next 的稀疏注意力 QSA 还揭示了另一种限制。[模型专用路径](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/qsa.py#L1001-L1056)在准备阶段就可能按槽映射写入 KV，而候选 TileOPs 算子也会更新每请求缓存。27B 的分页读取后端无法覆盖这个调用点。只有查明写入实际发生在哪个分支、哪个实现持有写入责任，并验证稀疏索引与页表兼容后，才有条件替换。当前计划保留原生 QSA。
-
-### 5.3 为什么用模型注册组织执行顺序
-
-首轮拟通过通用插件以独立的实验架构名注册模型实现。保留原模型做对照，复用已有模块、加载器和缓存管理，只在改变执行顺序的层和消费返回值的位置定制前向。普通预填充、混批与推测解码沿用原生实现。实验架构需要单独选择，是否让原架构名默认启用这条路径，应在兼容性和性能通过验证后决定。模型专属适配需要持续核对构造参数、权重键名和层间返回值，这些维护成本应当纳入版本升级测试。
-
-采用 Torch 图改写也能实现某些融合，但跨层残差的匹配规则必须知道当前层输出被谁使用。普通层、带 PLE 的层和末层的消费者并不相同。模型换用量化投影或上游调整图切分后，原有模式可能一次都匹配不到，推理却仍然产生正确结果。若测试只检查生成文本，这次性能退化就不会被发现。对于这类模型专属变化，在前向中显式表达分支便于检查状态顺序，也能覆盖 Eager。不同模型继续复用底层算子。只有输入输出完整、多个模型共享且可在实际编译图中稳定识别的局部模式，才值得单独评估额外的 Fusion Pass。
+[融合实现](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/tileops_vllm_nv/models/qwen3_8/layers.py)按本次调度进入 MLP 的行数决定是否合并投影与门控。行数不足时，调用原 MLP 的前向函数，通用适配继续生效。该阈值只适用于当前 NV 实验路径。请用[三组对照](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/examples/qwen27/README.md)区分算子替换和模型融合的影响。
 
 <a id="tests"></a>
 
@@ -272,9 +251,9 @@ VLLM_ENABLE_V1_MULTIPROCESSING=0 python bench/run.py \
 
 **状态与回退。** 在单层测试中构造非单调页表、带间距的页、请求换槽、填充行和未参与本步的旁路槽。用相同初态的两份独立缓存运行原生和候选实现。比较输出与有效状态，再检查旁路槽逐元素不变，最后连续执行下一步。对 GDN 强制触发不支持的池步长，检查完整解码回退发生在卷积写入前。对 A01 强制触发不支持的读取条件，检查已完成的 A02 写入没有重做。
 
-**模型融合。** Flash-Next 先按单层、单请求、单 token 的 BF16 解码验证残差混合和 GDN，再连续执行普通层与 PLE 层、普通层与末层。以第 5.1 节的同一时刻状态为比较对象，检查投影权重装载与重载、四路残差、门值和下一步递推结果。通过后再扩大到整模型生成。单层重放无法证明多卡分片、跨进程调度或服务吞吐满足要求。
+**模型融合。** 在相同调度下比较 512、2048 和 4096 行输入。核对各层融合调用次数增量、输出 token 和权重名。
 
-**性能。** 分开记录预热、捕图和真实回放。现有脚本中的物理页标记与 GQA 标记来自同一段代码，二者一致可说明经过了该分支，却不能独立证明内核内部没有重排。需用 CUPTI 复查分配、复制与额外内核，另测首 token 延迟、逐 token 延迟和吞吐。按实际负载预先确定数值容差、性能波动范围与回退条件。完成这些对照之前，保留现有两处合格投影的默认范围，分页 GQA 作为显式实验能力，Flash-Next 作为独立原型。
+**性能。** 分开记录预热、捕图和真实回放。现有脚本中的物理页标记与 GQA 标记来自同一段代码，二者一致可说明经过了该分支，却不能独立证明内核内部没有重排。需用 CUPTI 复查分配、复制与额外内核，另测首 token 延迟、逐 token 延迟和吞吐。按实际负载预先确定数值容差、性能波动范围与回退条件。完成这些对照之前，保留现有两处合格投影的默认范围，分页 GQA 作为显式实验能力。
 
 ### 6.4 可独立检查的地址约定
 
@@ -323,4 +302,4 @@ assert [view[i] for i in shifted if i >= 0] == [5, 2]
 | GDN 单步递推 D01 · [`decode`](../tileops_vllm/adapters/gdn.py) | 继承 `QwenGatedDeltaNetAttention`，只改非推测、纯解码的 `_forward_core_decode_non_spec`。把 Q/K/V 视图、门参数和原 FP32 状态池交给 `GDNFwdOp` | 需要带槽距的原地更新能力。用 `pool[1:]` 和平移后的槽号把 vLLM 空槽 0 映射到 −1。支持直接写输出时传入 `out`，否则清零填充行后复制结果 |
 | 解码卷积 D02 · [`decode` 与 `conv`](../tileops_vllm/adapters/gdn.py) | 在上述递推之前调用 `CausalConv1dUpdateFwdOp(round_products=True)`，原地更新带间距的历史槽，返回的激活用于递推 | `conv` 不能单开。仅覆盖 BF16、宽度 4、无偏置、SiLU 和匹配的状态步长。卷积条件不匹配时可用原生卷积接 TileOPs 递推。预填充卷积仍由 vLLM 执行 |
 
-完整走查见 [Qwen3.8-27B 走查表](QWEN_REVIEW.md)，融合约束见 [Flash-Next 专项分析](FLASH_NEXT.md)。
+完整走查见 [Qwen3.8-27B 走查表](QWEN_REVIEW.md)。

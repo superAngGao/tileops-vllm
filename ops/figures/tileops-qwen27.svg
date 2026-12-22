@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="245" viewBox="0 0 760 245">
+<title>27B MLP 的两条执行路径</title>
+<style>
+text{font:17px 'Microsoft YaHei',sans-serif;fill:#13324a}
+.m{font:16px Consolas,monospace}
+.b{font-weight:bold}
+.g{fill:#00675e}
+.w{fill:white;font-weight:bold}
+</style>
+<defs><marker id="a" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path fill="#507081" d="M0 0L6 3L0 6Z"/></marker></defs>
+<g text-anchor="middle">
+<rect x="4" width="752" height="37" rx="4" fill="#12344e"/>
+<text x="380" y="25" class="w">Qwen3.8-27B　·　解码层 MLP 输入 [M, 5120]</text>
+<g stroke="#507081" stroke-width="1.6" fill="none" marker-end="url(#a)">
+<path d="M380 37V47H180V59"/><path d="M380 37V47H570V59"/>
+<path d="M180 169V185H380V198"/><path d="M570 169V185H380V198"/>
+</g>
+<rect x="4" y="62" width="352" height="107" rx="5" fill="#edf4f8"/>
+<rect x="380" y="62" width="376" height="107" rx="5" fill="#e9f5f1"/>
+<text x="180" y="88" class="b">原 MLP　·　默认或回退</text>
+<text x="180" y="119">Gate/Up 投影 → SiLU 门控乘法</text>
+<text x="180" y="146" class="m">[M, 34816] → [M, 17408]</text>
+<text x="568" y="88" class="b g">融合 MLP　·　M ≥ 2048 且满足条件</text>
+<text x="568" y="119" class="g">一次调用完成投影和门控</text>
+<text x="568" y="146" class="m g">GEMMFwdOp → [M, 17408]</text>
+<rect x="4" y="201" width="752" height="39" rx="4" fill="#12344e"/>
+<text x="380" y="227" class="w">复用原 Down 投影　→　输出 [M, 5120]</text></g>
+</svg>

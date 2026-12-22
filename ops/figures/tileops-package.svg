@@ -1,1 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="231" viewBox="0 0 760 231" role="img" aria-label="建议目录结构"><title>建议目录结构</title><defs><marker id="arr231" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#506d7e"/></marker></defs><rect x="0" y="0" width="760" height="231" rx="3" fill="#f6f8fa" stroke="none"/><text x="19" y="24" font-size="17" font-weight="600" fill="#102e44" font-family="Consolas,monospace" text-anchor="start">tileops-vllm/</text><path d="M27 32 V73 H46 M27 45 H46 M58 80 V94 H78" fill="none" stroke="#7293a4" stroke-width="1.6"/><text x="53" y="50" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">pyproject.toml</text><text x="221" y="50" font-size="15" font-weight="400" fill="#597180" font-family="Segoe UI,Microsoft YaHei,Noto Sans CJK SC,sans-serif" text-anchor="start">声明 vllm.general_plugins 入口</text><text x="53" y="77" font-size="16" font-weight="600" fill="#214358" font-family="Consolas,monospace" text-anchor="start">tileops_vllm/</text><text x="221" y="77" font-size="15" font-weight="400" fill="#597180" font-family="Segoe UI,Microsoft YaHei,Noto Sans CJK SC,sans-serif" text-anchor="start">Python 包</text><path d="M58 94 V116 H443 V127 M115 116 V127" fill="none" stroke="#7293a4" stroke-width="1.6"/><rect x="63" y="126" width="315" height="96" rx="3" fill="#edf4f8" stroke="none"/><rect x="386" y="126" width="363" height="96" rx="3" fill="#e7f5f0" stroke="none"/><text x="76" y="146" font-size="16" font-weight="600" fill="#214358" font-family="Segoe UI,Microsoft YaHei,Noto Sans CJK SC,sans-serif" text-anchor="start">adapters/   通用适配</text><text x="399" y="146" font-size="16" font-weight="600" fill="#006e64" font-family="Segoe UI,Microsoft YaHei,Noto Sans CJK SC,sans-serif" text-anchor="start">models/   模型专属融合（规划）</text><text x="76" y="169" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">linear.py</text><text x="217" y="169" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">norm.py</text><text x="76" y="191" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">attention.py</text><text x="294" y="169" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">gdn.py</text><text x="76" y="213" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">activation.py</text><text x="399" y="169" font-size="16" font-weight="400" fill="#006e64" font-family="Consolas,monospace" text-anchor="start">qwen3_8_flash_next/model.py</text><text x="399" y="191" font-size="16" font-weight="400" fill="#006e64" font-family="Consolas,monospace" text-anchor="start">qwen3_8_flash_next/layers.py</text><text x="399" y="213" font-size="16" font-weight="400" fill="#006e64" font-family="Consolas,monospace" text-anchor="start">qwen3_8/      deepseek/</text><text x="86" y="99" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">__init__.py</text><text x="223" y="99" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">runtime.py</text><text x="217" y="191" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">vision.py</text><text x="217" y="213" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">embedding.py</text><text x="355" y="99" font-size="16" font-weight="400" fill="#214358" font-family="Consolas,monospace" text-anchor="start">compat.py</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="218" viewBox="0 0 760 218">
+<title>通用算子与 NVIDIA 模型适配分包维护</title>
+<style>
+text{font:17px 'Microsoft YaHei',sans-serif;fill:#13324a}
+.m{font:16px Consolas,monospace}
+.b{font-weight:bold}
+.g{fill:#00675e}
+.w{fill:white;font-weight:bold}
+</style>
+<rect width="370" height="218" fill="#edf4f8" rx="5"/>
+<rect x="383" width="377" height="218" fill="#e9f5f1" rx="5"/>
+<rect width="370" height="39" fill="#12344e" rx="4"/>
+<rect x="383" width="377" height="39" fill="#006b61" rx="4"/>
+<text x="18" y="26" class="w">integration/operators　通用适配</text>
+<text x="401" y="26" class="w">backend/nvidia　模型级融合</text>
+<g class="m">
+<text x="18" y="67" class="m">pyproject.toml</text>
+<text x="178" y="67" class="m">vllm.general_plugins</text>
+<text x="18" y="94" class="m b">tileops_vllm/</text>
+<text x="40" y="120" class="m">__init__.py　compat.py　runtime.py</text>
+<text x="40" y="146" class="m b">adapters/</text>
+<text x="60" y="171" class="m">linear.py　attention.py</text>
+<text x="60" y="196" class="m">gdn.py　norm.py　activation.py</text>
+<text x="401" y="67" class="m g">pyproject.toml</text>
+<text x="554" y="67" class="g">依赖通用包</text>
+<text x="401" y="94" class="m b g">tileops_vllm_nv/</text>
+<text x="423" y="120" class="m b g">models/</text>
+<text x="443" y="146" class="m g">__init__.py　qwen27_overrides()</text>
+<text x="443" y="171" class="m b g">qwen3_8/</text>
+<text x="465" y="196" class="m g">model.py　layers.py</text>
+</g>
+</svg>

@@ -2,7 +2,7 @@
 
 [算子对照表](README.md) · [逐项源码依据](BOUNDARIES.md) · [27B 实测](LAYOUT.md) · [GDN 复核](GDN.md)
 
-按[两层接入设计](INTEGRATION.md)推进。通用适配用 27B 做验证，[Qwen3.8-Flash-Next 专属融合策略](FLASH_NEXT.md) 单独评估，不计入 27B 的测量和适配数量。
+按[两层接入设计](INTEGRATION.md)推进。通用适配用 27B 做验证，[Qwen3.8-Flash-Next 专属融合策略](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/ops/FLASH_NEXT.md) 单独评估，不计入 27B 的测量和适配数量。
 
 最新结果见 [27B H200 验证](QWEN_REVIEW.md)。推荐组和全开组分别记录。以下历史测量用于定位差异。
 

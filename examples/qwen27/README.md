@@ -44,4 +44,4 @@ vLLM 自动发现包，无需手动调用 `register()`、`select()` 或设置 `T
 - `qwen27` 供隔离实验使用，额外开放 BA 投影、SiLU 和 GDN 门控归一化等。此前全开时 8 条对话中有 1 条与基线分歧。视觉接入需要另行启用图像输入。
 - 保留原生的部分包括主干归一化、融合 QK Norm 与 RoPE、预填充和混批卷积、KV 写入、Min-P 及 Top-K/Top-P 采样。
 
-详见[接入设计](../../ops/INTEGRATION.md)和[逐项验证记录](../../ops/QWEN_REVIEW.md)。Flash-Next 的模型专属融合未包含在本包中。
+详见[接入设计](../../ops/INTEGRATION.md)和[逐项验证记录](../../ops/QWEN_REVIEW.md)。如需比较同一模型的两条路径，请另装 [NV 包](https://github.com/superAngGao/tileops-vllm/blob/backend/nvidia/examples/qwen27/README.md)，按相同调度参数比较融合命中和输出。

@@ -7,6 +7,18 @@ import unittest
 
 
 class PackageTest(unittest.TestCase):
+    def test_no_model_dependency(self):
+        self.assertIsNone(importlib.util.find_spec("tileops_vllm.models"))
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, tileops_vllm, tileops_vllm.runtime; "
+                "assert 'tileops_vllm_nv' not in sys.modules",
+            ],
+            check=True,
+        )
+
     def test_light_import(self):
         subprocess.run(
             [
