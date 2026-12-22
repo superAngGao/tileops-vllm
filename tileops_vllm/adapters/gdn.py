@@ -1,10 +1,9 @@
 """GDN prefill and pooled decode. Decide eligibility before mutating state."""
 
-from functools import cache, partial
+from functools import cache
 
 import torch
 from vllm.forward_context import get_forward_context, is_forward_context_available
-from vllm.model_executor.layers.linear import UnquantizedLinearMethod
 from vllm.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn as qwen
 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import ChunkGatedDeltaRule
 
@@ -76,14 +75,7 @@ class TileChunk(runtime.QwenRoutes, ChunkGatedDeltaRule):
         op = gdn(cu.dtype)
         if op is None:
             return native(*args, **kw)
-        y, last = op(q, k, v, g, beta, state, cu_seqlens=cu)
-        if runtime.checking:
-            ref = native(*args, **kw)
-            runtime.calls[f"gdn/gates/{g.dtype}"] += 1
-            runtime.calls[f"gdn/offsets/{cu.dtype}"] += 1
-            runtime.compare("gdn/y", y, lambda: ref[0])
-            runtime.compare("gdn/state", last, lambda: ref[1])
-        return y, last
+        return op(q, k, v, g, beta, state, cu_seqlens=cu)
 
 
 @cache
@@ -134,76 +126,12 @@ def _decode_slots(indices, n):
     return result
 
 
-_GATE_ARGS = frozenset(
-    (
-        "x",
-        "z",
-        "out",
-        "weight",
-        "out_proj",
-        "eps",
-        "num_v_heads",
-        "head_v_dim",
-        "norm_before_gate",
-        "activation",
-    )
-)
-
-
-def _gated_projection(native, profile, **args):
-    """NVIDIA passes x and out as the same buffer. Only its plain BF16 path is eligible."""
-    groups = runtime.active if profile is None else profile
-    if "gated" not in groups or args.keys() != _GATE_ARGS:
-        return native(**args)
-    x, z, w = args["x"], args["z"], args["weight"]
-    if (
-        type(args["out_proj"].quant_method) is not UnquantizedLinearMethod
-        or torch.is_grad_enabled()
-        or not x.is_cuda
-        or args["out"] is not x
-        or x.shape[1:] != (6144,)
-        or not x.shape[0]
-        or not x.is_contiguous()
-        or z.shape != x.shape
-        or z.stride(-1) != 1
-        or w.shape != (128,)
-        or not w.is_contiguous()
-        or any(t.dtype != torch.bfloat16 or t.device != x.device for t in (x, z, w))
-        or args["num_v_heads"] != 48
-        or args["head_v_dim"] != 128
-        or args["norm_before_gate"] is not True
-        or args["activation"] != "silu"
-    ):
-        return native(**args)
-    from .norm import gated_norm
-
-    y = gated_norm(args["eps"])(x.view(-1, 48, 128), w.detach(), None, z.view(-1, 48, 128)).view_as(
-        x
-    )
-    if runtime.probing:
-        runtime.mark("gated", x.size(0))
-    if runtime.checking:
-        runtime.compare("gated/packed", y, lambda: native(**{**args, "out": torch.empty_like(x)}))
-    return x.copy_(y)
-
-
 @qwen.QwenGatedDeltaNetAttention.register_oot
 class TileRecurrent(runtime.QwenRoutes, qwen.QwenGatedDeltaNetAttention):
     """Replace non-speculative recurrence and optionally the preceding decode convolution."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # The NVIDIA model injects its own callable instead of invoking self.norm.
-        callback = self._fused_gdn_gated_rms_norm
-        if (
-            callback is not None
-            and getattr(callback, "__module__", None) == "vllm.models.qwen3_5.nvidia.model"
-            and getattr(callback, "__name__", None) == "_fused_gdn_gated_rms_norm_quant"
-            and supported()
-        ):
-            self._fused_gdn_gated_rms_norm = partial(
-                _gated_projection, callback, self._tile_profile
-            )
         self._tile_decode = (
             supported()
             and not self.use_replayssm
@@ -306,48 +234,8 @@ class TileRecurrent(runtime.QwenRoutes, qwen.QwenGatedDeltaNetAttention):
             )
         else:
             # Only this activation feeds the recurrence. Keep the projection intact.
-            compare_conv = runtime.checking and "conv/y" not in runtime.samples
-            if compare_conv:
-                before = history.index_select(0, safe_slots)
             packed = update(mixed_qkv[:n], weight, history[1:], conv_state_indices=shifted_slots)
-            if runtime.probing:
-                runtime.mark("conv", n)
-            if compare_conv:
-                # The independent native check writes a small scratch copy once.
-                scratch = (
-                    torch.cat((before[:1], before)).transpose(1, 2).contiguous().transpose(1, 2)
-                )
-                live = slots > 0
-                ref = qwen.causal_conv1d_update(
-                    mixed_qkv[:n].clone(),
-                    scratch,
-                    weight,
-                    None,
-                    "silu",
-                    conv_state_indices=torch.arange(
-                        1, n + 1, device=slots.device, dtype=torch.int32
-                    ),
-                    validate_data=False,
-                )
-                runtime.compare("conv/y", packed[live], lambda: ref[live])
-                runtime.compare(
-                    "conv/state",
-                    history.index_select(0, safe_slots)[live],
-                    lambda: scratch[1:][live],
-                )
-            elif runtime.checking:
-                runtime.calls["conv/y"] += 1
-                runtime.calls["conv/state"] += 1
         query, key, value = packed.split([2048, 2048, 6144], dim=-1)
-        check = runtime.checking and "decode/y" not in runtime.samples
-        if check:
-            # Never gather a negative graph-padding slot, even during comparison.
-            initial = pool.index_select(0, safe_slots)
-        if runtime.probing:
-            runtime.mark("decode", n)
-            runtime.mark("pooled", n)
-            if direct_out:
-                runtime.mark("direct_out", n)
         y, _ = op(
             query.view(n, 1, 16, 128),
             key.view(n, 1, 16, 128),
@@ -363,30 +251,3 @@ class TileRecurrent(runtime.QwenRoutes, qwen.QwenGatedDeltaNetAttention):
         if not direct_out:
             y.masked_fill_((slots <= 0).view(n, 1, 1, 1), 0)
             output.copy_(y)
-        if runtime.checking:
-            if check:
-                # Slot zero is reserved for padding in vLLM's packed kernel.
-                ref = torch.cat((initial.new_zeros((1, *initial.shape[1:])), initial), dim=0)
-                out = torch.empty_like(y)
-                qwen.fused_recurrent_gated_delta_rule_packed_decode(
-                    mixed_qkv=packed,
-                    a=a[:n],
-                    b=b[:n],
-                    A_log=self.A_log,
-                    dt_bias=self.dt_bias,
-                    scale=self.head_k_dim**-0.5,
-                    initial_state=ref,
-                    out=out,
-                    ssm_state_indices=torch.arange(1, n + 1, dtype=torch.int32, device=y.device),
-                    use_qk_l2norm_in_kernel=True,
-                )
-                mask = (slots > 0).view(n, 1, 1, 1)
-                runtime.compare("decode/y", y, lambda: torch.where(mask, out, 0.0))
-                runtime.compare(
-                    "decode/state",
-                    pool.index_select(0, safe_slots),
-                    lambda: torch.where(mask, ref[1:], initial),
-                )
-            else:
-                runtime.calls["decode/y"] += 1
-                runtime.calls["decode/state"] += 1

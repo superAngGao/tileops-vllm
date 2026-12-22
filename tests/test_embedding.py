@@ -23,9 +23,7 @@ class EmbeddingTest(unittest.TestCase):
             patch.object(ad, "get_current_vllm_config_or_none", return_value=self.cfg)
         )
         self.enterContext(patch.object(ad, "supported", return_value=True))
-        self.enterContext(patch.object(ad.runtime, "active", {"embedding"}))
-        self.enterContext(patch.object(ad.runtime, "checking", False))
-        self.enterContext(patch.object(ad.runtime, "probing", False))
+        self.enterContext(patch.object(ad.runtime.QwenRoutes, "_tile_profile", {"embedding"}))
         self.native = self.enterContext(patch.object(ad.VocabParallelEmbedding, "forward"))
         self.op = self.enterContext(patch.object(ad, "embedding")).return_value
         self.enterContext(torch.no_grad())
@@ -69,7 +67,7 @@ class EmbeddingTest(unittest.TestCase):
     def test_native_fallback(self):
         layer = self.layer
         for obj, field, value in [
-            (self.ad.runtime, "active", {"gemm"}),
+            (self.ad.runtime.QwenRoutes, "_tile_profile", {"gemm"}),
             (layer, "quant_method", object()),
             (self.ids, "dtype", self.t.int64),
             (self.ids, "is_cuda", False),

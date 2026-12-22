@@ -36,25 +36,3 @@ def register():
         register_backend(
             AttentionBackendEnum.CUSTOM, "tileops_vllm.adapters.attention.TileAttentionBackend"
         )
-
-
-def select(*groups):
-    """Choose kernels before creating a single-process LLM. This cannot change a replayed graph."""
-    from . import runtime
-
-    unknown = set(groups) - runtime.ALL_GROUPS
-    if "conv" in groups and "decode" not in groups:
-        raise ValueError("conv requires the packed decode adapter")
-    if unknown:
-        raise ValueError(f"Unknown kernel groups: {sorted(unknown)}")
-    from vllm import envs
-
-    if envs.VLLM_ENABLE_V1_MULTIPROCESSING:
-        raise RuntimeError("select requires VLLM_ENABLE_V1_MULTIPROCESSING=0")
-    if not groups:
-        raise ValueError("Specify at least one kernel group")
-    if {"silu", "norm", "gated"}.intersection(groups):
-        from .adapters import activation, norm  # noqa: F401
-    if {"patch", "vision", "rotary"}.intersection(groups):
-        from .adapters import vision  # noqa: F401
-    runtime.configure("+".join(groups), False)

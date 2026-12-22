@@ -62,11 +62,4 @@ class TileVocabEmbedding(runtime.QwenRoutes, VocabParallelEmbedding):
             return super().forward(input_)
         # The text runner supplies validated vocabulary IDs. Never cache the
         # parameter or synchronize on ID values during CUDA graph capture.
-        y = embedding()(input_, weight.detach())
-        if runtime.probing:
-            runtime.mark("embedding", input_.numel())
-        if runtime.checking:
-            native = super().forward
-            key = "embedding/single" if input_.numel() == 1 else "embedding/multi"
-            runtime.compare(key, y, lambda: native(input_))
-        return y
+        return embedding()(input_, weight.detach())

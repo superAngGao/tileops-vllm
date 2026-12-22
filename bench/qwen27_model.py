@@ -80,7 +80,8 @@ def main():
         max_num_batched_tokens=4096,
         max_num_seqs=1,
         enable_prefix_caching=False,
-        gpu_memory_utilization=0.65,
+        gpu_memory_utilization=0.55,
+        kv_cache_memory_bytes=2 * 1024**3,
         disable_log_stats=False,
         seed=0,
         compilation_config={

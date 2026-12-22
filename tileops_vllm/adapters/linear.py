@@ -23,17 +23,11 @@ MLP = {(34816, 5120), (5120, 17408)}
 PROJECTIONS = {(14336, 5120), (5120, 6144), (16384, 5120)}
 
 
-def _linear_group(layer, shape):
+def _linear_group(shape):
     if shape in MLP:
         return "gemm"
     if shape in PROJECTIONS:
         return "proj"
-    if (
-        shape == (96, 5120)
-        and isinstance(layer, MergedColumnParallelLinear)
-        and layer.prefix.rsplit(".", 1)[-1] == "in_proj_ba"
-    ):
-        return "ba"
     return None
 
 
@@ -66,12 +60,12 @@ class _LinearMixin(runtime.QwenRoutes):
                 return
             group = "head"
         elif type(method) is UnquantizedLinearMethod:
-            group = _linear_group(self, shape)
+            group = _linear_group(shape)
         else:
             return
         if group is None:
             return
-        if group in ("ba", "head"):
+        if group == "head":
             cfg = get_current_vllm_config_or_none()
             if cfg.lora_config is not None or cfg.speculative_config is not None:
                 return
@@ -97,16 +91,7 @@ class _LinearMixin(runtime.QwenRoutes):
                 or torch.is_grad_enabled()
             ):
                 return original(layer, x, bias)
-            if runtime.probing:
-                runtime.mark(group, x.shape[0])
-            y = gemm()(x, weight.detach())
-            if runtime.checking:
-                runtime.compare(
-                    f"{group}/{shape}/{'single' if x.size(0) == 1 else 'multi'}",
-                    y,
-                    lambda: original(layer, x, bias),
-                )
-            return y
+            return gemm()(x, weight.detach())
 
         method.apply = apply
 

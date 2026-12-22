@@ -88,13 +88,6 @@ class TileAttention(runtime.QwenRoutes, FlashAttentionImpl):
         n = m.num_actual_tokens
         # Both views keep the original physical page IDs, including gaps between pages.
         k, v = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
-        if runtime.probing:
-            runtime.mark("gqa", n)
-            runtime.mark("physical", n)
         y = reader(self.scale)(query[:n], k, v, m.block_table, m.seq_lens, m.query_start_loc)
-        if runtime.checking:
-            runtime.compare(
-                "gqa/decode" if m.max_query_len == 1 else "gqa/prefill", y, lambda: fallback()[:n]
-            )
         output[:n].copy_(y)
         return output

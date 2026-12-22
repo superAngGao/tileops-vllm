@@ -34,7 +34,7 @@ class TestAttention(unittest.TestCase):
         self.q = torch.zeros(4, 24, 256, dtype=torch.bfloat16)
         self.out = torch.zeros_like(self.q)
         self.enterContext(torch.inference_mode())
-        self.enterContext(patch.object(attn.runtime, "active", {"gqa"}))
+        self.enterContext(patch.object(attn.runtime.QwenRoutes, "_tile_profile", {"gqa"}))
         self.native = self.enterContext(patch.object(attn.FlashAttentionImpl, "forward"))
         self.reader = self.enterContext(patch.object(attn, "reader"))
         self.reader.return_value.return_value = torch.ones_like(self.q[:2])

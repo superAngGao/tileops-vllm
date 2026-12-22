@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tileops-vllm"
-version = "0.1.0.dev7+models"
-description = "TileOPs operator adapters and experimental Qwen3.8 models for vLLM"
+version = "0.1.0.dev8+qwen27"
+description = "Qwen3.8-27B on vLLM with TileOPs adapters and optional model fusion"
 requires-python = ">=3.12"
 dependencies = ["vllm==0.35.0"]
 

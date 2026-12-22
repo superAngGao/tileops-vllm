@@ -79,7 +79,7 @@ class DecodeTest(unittest.TestCase):
         op.side_effect = update
         with (
             t.inference_mode(),
-            patch.object(ad.runtime, "active", {"decode"}),
+            patch.object(ad.runtime.QwenRoutes, "_tile_profile", {"decode"}),
             patch.object(ad, "recurrent", return_value=op),
             patch.object(ad.qwen, "is_conv_state_dim_first", return_value=True),
             patch.object(ad.qwen, "causal_conv1d_update", return_value=inp) as conv,
@@ -113,7 +113,7 @@ class DecodeTest(unittest.TestCase):
                 self.assertEqual(out[:, 0, 0].tolist(), [1, 0, 0, 1, -1])
                 conv.reset_mock()
             with (
-                patch.object(ad.runtime, "active", {"decode", "conv"}),
+                patch.object(ad.runtime.QwenRoutes, "_tile_profile", {"decode", "conv"}),
                 patch.object(ad, "_conv_update") as build,
             ):
                 # A different history layout still uses vLLM's update once.
@@ -142,7 +142,7 @@ class DecodeTest(unittest.TestCase):
         self.t.nn.Module.__init__(layer)
         layer._supported = True
         with (
-            patch.object(ad.runtime, "active", {"gdn"}),
+            patch.object(ad.runtime.QwenRoutes, "_tile_profile", {"gdn"}),
             patch.object(ad.ChunkGatedDeltaRule, "forward_native", return_value="native"),
         ):
             self.assertEqual(layer.forward_native(output_final_state=True), "native")
@@ -170,7 +170,7 @@ class DecodeTest(unittest.TestCase):
         )
         with (
             t.inference_mode(),
-            patch.object(ad.runtime, "active", {"gdn"}),
+            patch.object(ad.runtime.QwenRoutes, "_tile_profile", {"gdn"}),
             patch.object(ad.ChunkGatedDeltaRule, "forward_native", return_value="native"),
             patch.object(ad, "gdn", return_value=None) as build,
         ):
