@@ -57,4 +57,12 @@ options = {"model_class_overrides": qwen27_overrides()}
 
 [模型子类](../tileops_vllm/models/qwen3_8/model.py)先调用原构造函数，再将符合条件的 MLP 换成 [TileQwen27MLP](../tileops_vllm/models/qwen3_8/layers.py)。它直接复用 Gate/Up 权重，按实际传入的行数决定是否调用 `GEMMFwdOp(trans_b=True, activation="silu_and_mul")`。原 Down 投影仍可命中通用适配器。未满足条件时调用父类的 `forward`，其中的 OOT 适配继续生效。
 
-模型子类明确指定融合位置，无需根据模型名改变全局 OOT 映射，也无需在编译图中匹配子图。TileOPs 公开 Op 负责调用底层实现。
+## 3. 何时考虑 Fusion Pass
+
+**本示例走显式模型融合。** vLLM 0.35.0 的 [NVIDIA 模型](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen3_5/__init__.py#L3-L25)使用 Eager 和可分段 CUDA Graph。本例关闭 `torch.compile`，解码图只回放已捕获的操作，预填充 MLP 不经过 Inductor Pass。
+
+**各后端可以选择图融合。** 若编译阶段的 FX 图中能稳定识别投影、拆分、SiLU 和乘法，后端可通过 [inductor_passes](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/compilation.py#L742-L747) 注册匹配和替换规则。PyTorch 注册使 TileOPs 调用能进入图，具体融合范围和形状阈值由后端决定。模型子类与局部 Pass 也可组合使用。
+
+**仓库规划。** 通用算子替换适配计划迁入 TileOPs 主仓。各硬件后端维护自己的 FX 图改写、模型级适配、融合内核和性能验证。NVIDIA（NV）后端由 TileOPs 主仓直接维护，其他后端由相应的后端仓库维护。主仓可提供通用的算子语义查询接口，融合策略由后端决定。
+
+[完整方案与迁移计划](https://github.com/superAngGao/tileops-vllm/blob/experiment/flash-next-model/ops/INTEGRATION.md#plan) · [FX 图替换实验](https://github.com/superAngGao/tileops-vllm/blob/experiment/flash-next-model/ops/INTEGRATION_REFERENCE.md#fx)
