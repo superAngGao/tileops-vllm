@@ -3,17 +3,14 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tileops-vllm"
-version = "0.1.0.dev7+models"
-description = "TileOPs operator adapters and experimental Qwen3.8 models for vLLM"
+name = "tileops-vllm-nvidia"
+version = "0.1.0.dev8"
+description = "NVIDIA model fusion for the TileOPs vLLM adapters"
 requires-python = ">=3.12"
-dependencies = ["vllm==0.35.0"]
-
-[project.entry-points."vllm.general_plugins"]
-tileops = "tileops_vllm:register"
+dependencies = ["tileops-vllm==0.1.0.dev8", "vllm==0.35.0"]
 
 [tool.setuptools.packages.find]
-include = ["tileops_vllm", "tileops_vllm.*"]
+include = ["tileops_vllm_nv", "tileops_vllm_nv.*"]
 namespaces = false
 
 [tool.ruff]

@@ -5,20 +5,20 @@ from importlib.util import find_spec
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tileops_vllm.models import qwen27_overrides
+from tileops_vllm_nv.models import qwen27_overrides
 
 
 class SelectionTest(unittest.TestCase):
-    @patch("tileops_vllm.models.version", return_value="0.35.0+cu132")
+    @patch("tileops_vllm_nv.models.version", return_value="0.35.0+cu132")
     def test_key(self, _):
         self.assertEqual(
             qwen27_overrides(),
             {
-                "Qwen3_5ForConditionalGeneration": "tileops_vllm.models.qwen3_8.model:TileOpsQwen27ForConditionalGeneration"
+                "Qwen3_5ForConditionalGeneration": "tileops_vllm_nv.models.qwen3_8.model:TileOpsQwen27ForConditionalGeneration"
             },
         )
 
-    @patch("tileops_vllm.models.version", return_value="0.34.0")
+    @patch("tileops_vllm_nv.models.version", return_value="0.34.0")
     def test_incompatible(self, _):
         with self.assertRaisesRegex(RuntimeError, "0.35.0"):
             qwen27_overrides()
@@ -28,7 +28,7 @@ class SelectionTest(unittest.TestCase):
 class MLPTest(unittest.TestCase):
     def setUp(self):
         import torch
-        from tileops_vllm.models.qwen3_8 import layers, model
+        from tileops_vllm_nv.models.qwen3_8 import layers, model
 
         self.t, self.layers, self.model = torch, layers, model
         original = torch.nn.Module()

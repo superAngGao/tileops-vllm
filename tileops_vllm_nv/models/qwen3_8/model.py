@@ -3,7 +3,7 @@
 from vllm.model_executor.models.qwen3_moe import Qwen3MoeMLP
 from vllm.models.qwen3_5.nvidia.model import Qwen3_5ForConditionalGeneration
 
-from ...compat import supported
+from tileops_vllm.compat import supported
 from .layers import TileQwen27MLP
 
 

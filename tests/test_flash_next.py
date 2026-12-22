@@ -5,22 +5,22 @@ from importlib.util import find_spec
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tileops_vllm.models import flash_next_overrides
+from tileops_vllm_nv.models import flash_next_overrides
 
 
 class SelectionTest(unittest.TestCase):
-    @patch("tileops_vllm.models.version", return_value="0.35.0+cu132")
+    @patch("tileops_vllm_nv.models.version", return_value="0.35.0+cu132")
     def test_native_architecture_key(self, version):
         overrides = flash_next_overrides()
         self.assertEqual(list(overrides), ["Qwen4ExpForConditionalGeneration"])
         self.assertEqual(
             overrides["Qwen4ExpForConditionalGeneration"],
-            "tileops_vllm.models.qwen3_8_flash_next.model:TileOpsFlashNextForConditionalGeneration",
+            "tileops_vllm_nv.models.qwen3_8_flash_next.model:TileOpsFlashNextForConditionalGeneration",
         )
         overrides.clear()
         self.assertTrue(flash_next_overrides())
 
-    @patch("tileops_vllm.models.version", return_value="0.34.0")
+    @patch("tileops_vllm_nv.models.version", return_value="0.34.0")
     def test_incompatible_version(self, version):
         with self.assertRaisesRegex(RuntimeError, "0.35.0"):
             flash_next_overrides()
@@ -31,7 +31,7 @@ class MixTest(unittest.TestCase):
     def setUp(self):
         import torch
 
-        from tileops_vllm.models.qwen3_8_flash_next import layers, model
+        from tileops_vllm_nv.models.qwen3_8_flash_next import layers, model
 
         self.t, self.layers, self.model = torch, layers, model
 

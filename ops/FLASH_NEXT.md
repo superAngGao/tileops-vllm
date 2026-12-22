@@ -2,16 +2,16 @@
 
 ## 当前实现
 
-安装适配包后，显式传入 `model_class_overrides=flash_next_overrides()` 选择[模型子类](../tileops_vllm/models/qwen3_8_flash_next/model.py)。该选择仅用于独立实验进程。vLLM 0.35.0 在 [ModelConfig.registry](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/model.py#L1250-L1278) 内调用 `ModelRegistry.register_model`，注册在当前进程持续生效。安装或导入包不会覆盖原生模型。
+安装适配包后，显式传入 `model_class_overrides=flash_next_overrides()` 选择[模型子类](../tileops_vllm_nv/models/qwen3_8_flash_next/model.py)。该选择仅用于独立实验进程。vLLM 0.35.0 在 [ModelConfig.registry](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/model.py#L1250-L1278) 内调用 `ModelRegistry.register_model`，注册在当前进程持续生效。安装或导入包不会覆盖原生模型。
 
 保留 checkpoint 的 `Qwen4ExpForConditionalGeneration` 键。vLLM 依赖它识别 [PLE 表](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/engram.py#L20-L40) 和[混合缓存配置](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/models/config.py#L1587-L1605)。另起架构名会绕开这些配置。模型复用原生权重加载器、调度、分页注意力、卷积与递推状态管理。
 
-[TileGatedResidual](../tileops_vllm/models/qwen3_8_flash_next/layers.py) 仅替换四路残差的独立 `mix`，把归一化、低秩投影、门控混合和注入 logits 交给一个 TileOPs 算子。
+[TileGatedResidual](../tileops_vllm_nv/models/qwen3_8_flash_next/layers.py) 仅替换四路残差的独立 `mix`，把归一化、低秩投影、门控混合和注入 logits 交给一个 TileOPs 算子。
 
 - 首层没有待合并的残差。PLE 层先物化上层残差，再加 PLE。两处都直接调用 `mix`。原始配置中对应层索引 0 和 1。
 - 加载完成后从合并权重中取前 324 行，去掉尾部填充，复制后只将前 320 行除以 4。最后 4 行保留原值，vLLM 在 `combine` 或 `combine_and_mix` 时缩放注入 logits。派生权重不写入 checkpoint。
 - 仅对 SM90 且至少 132 个 SM、纯文本、无量化 BF16、Eager、TP1/2、PP1、单行连续输入启用。LoRA、推测解码、HC 或 MoE 序列并行均走原生。普通层与 MLP 保留 `combine_and_mix`。末层保留原生 mixer。
-- [整模复测命令](../README.md#从源码安装) 分进程加载同一 checkpoint。示例检查每个 Worker 的调用计数，防止静默回退。
+- [整模复测脚本](../examples/flash_next/generate.py) 分进程加载同一 checkpoint。示例检查每个 Worker 的调用计数，防止静默回退。
 
 ### 双 H200 整模验证
 
@@ -58,7 +58,7 @@
 
 ### 融合 GDN 的首轮验证
 
-1. [现有适配器](../tileops_vllm/compat.py) 限定 `qwen3_5_text`、隐藏宽度 5120。[Flash-Next 默认配置](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/models/qwen3_8_flash_next/config.py#L13-L51) 为 `qwen4_exp_text`、宽度 2560、sigmoid 门。单列判定，避免放宽整个 27B 配置。复用 [TileRecurrent](../tileops_vllm/adapters/gdn.py#L190)，避免为同名类注册第二次。
+1. [现有适配器](https://github.com/superAngGao/tileops-vllm/blob/integration/operators/tileops_vllm/compat.py) 限定 `qwen3_5_text`、隐藏宽度 5120。[Flash-Next 默认配置](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/models/qwen3_8_flash_next/config.py#L13-L51) 为 `qwen4_exp_text`、宽度 2560、sigmoid 门。单列判定，避免放宽整个 27B 配置。复用 [TileRecurrent](https://github.com/superAngGao/tileops-vllm/blob/integration/operators/tileops_vllm/adapters/gdn.py#L190)，避免为同名类注册第二次。
 2. 先测单请求、单 token、BF16、TP1、无量化且无推测解码。提前准备 [Q、K、V、Z、B、A 顺序的权重](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/models/components/gated_delta_net.py#L154-L159)。融合输出已做门控归一化，只调用 `out_proj`，跳过会重复归一化的 [`_output_projection`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py#L1390-L1402)。
 3. [vLLM 状态池](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/mamba_utils.py#L279-L288) 每槽是 `[H,V,K]`，[融合内核](https://github.com/tile-ai/TileOPs/blob/92e532a891e5df870cb5b29765bf578951c72b88/src/tileops/_kernels/sequence_modeling/gated_decode.py#L456-L472) 按 `[0,H,K,V]` 读写。K 和 V 均为 128，形状相同会掩盖转置错误。用非对称初态、非零槽、连续两步和切换槽位验证。核对卷积历史、递推状态及未选槽。现有融合接口没有槽号参数，不能直接传整池。若依赖打包与写回，计入整层延迟，另测 CUDA Graph 回放换槽。
 
@@ -84,9 +84,9 @@
 
 ## Fusion Pass 能否避免注册新模型
 
-[当前方案](INTEGRATION.md#general)优先通过模型插件组织跨层融合，保留 vLLM 的编译优化。以下只讨论可复用局部模式的备选路线。若要试验，先用一个只记录图的 Pass 检查可见范围，再决定是否替换。Fusion Pass 是改写手段，可以实现通用融合，也可以识别 FlashNext 特有的计算。Python 层级不决定图边界。只要目标计算及所需输入在同一张可改写的图里，且替换后所有消费者拿到相同的张量和状态，就可以跨模块匹配。
+[当前方案](https://github.com/superAngGao/tileops-vllm/blob/integration/operators/ops/INTEGRATION.md#general)优先通过模型插件组织跨层融合，保留 vLLM 的编译优化。以下只讨论可复用局部模式的备选路线。若要试验，先用一个只记录图的 Pass 检查可见范围，再决定是否替换。Fusion Pass 是改写手段，可以实现通用融合，也可以识别 FlashNext 特有的计算。Python 层级不决定图边界。只要目标计算及所需输入在同一张可改写的图里，且替换后所有消费者拿到相同的张量和状态，就可以跨模块匹配。
 
-**先证明能拿到图。** 此版本的 [NVIDIA 文本主干](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L424-L445) 没有 [AMD 版本](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/amd/model.py#L400-L411) 的 `@support_torch_compile` 标注。不能假设只设置 [inductor_passes](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/compilation.py#L742-L747) 就能看到目标层。[现有 27B benchmark](../bench/run.py#L65-L83) 使用 mode=0 的 CUDA Graph 路径，不能用于证明编译 Pass 命中。先记录实际编译模式、[Pass 回调](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/compilation/backends.py#L939-L958) 次数、图中的操作和输出使用者。独立编译一个函数能测可行性，仍须在真实引擎验证。
+**先证明能拿到图。** 此版本的 [NVIDIA 文本主干](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/model.py#L424-L445) 没有 [AMD 版本](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/amd/model.py#L400-L411) 的 `@support_torch_compile` 标注。不能假设只设置 [inductor_passes](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/compilation.py#L742-L747) 就能看到目标层。[现有 27B benchmark](https://github.com/superAngGao/tileops-vllm/blob/integration/operators/bench/run.py#L65-L83) 使用 mode=0 的 CUDA Graph 路径，不能用于证明编译 Pass 命中。先记录实际编译模式、[Pass 回调](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/compilation/backends.py#L939-L958) 次数、图中的操作和输出使用者。独立编译一个函数能测可行性，仍须在真实引擎验证。
 
 | 候选 | 图改写的条件 | 建议 |
 |---|---|---|

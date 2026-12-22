@@ -17,7 +17,7 @@ from vllm.distributed import (
 )
 from vllm.models.qwen4_exp.nvidia.hyperconnection import HyperConnectionConfig
 
-from tileops_vllm.models.qwen3_8_flash_next.layers import TileGatedResidual
+from tileops_vllm_nv.models.qwen3_8_flash_next.layers import TileGatedResidual
 
 
 def load_layer(root, files, index):

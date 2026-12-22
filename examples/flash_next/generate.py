@@ -6,7 +6,7 @@ import re
 
 from vllm import LLM, SamplingParams
 
-from tileops_vllm.models import flash_next_overrides
+from tileops_vllm_nv.models import flash_next_overrides
 
 
 def hits(llm):

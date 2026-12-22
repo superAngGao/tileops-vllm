@@ -94,7 +94,7 @@ def main():
     if args.mode != "native":
         config["additional_config"]["tileops_profile"] = "qwen27-text"
     if args.mode == "model":
-        from tileops_vllm.models import qwen27_overrides
+        from tileops_vllm_nv.models import qwen27_overrides
 
         config["model_class_overrides"] = qwen27_overrides()
     print("CONFIG", config, flush=True)

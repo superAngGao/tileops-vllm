@@ -17,7 +17,7 @@ def main():
     args = parser.parse_args()
     options = {}
     if args.model_plugin:
-        from tileops_vllm.models import qwen27_overrides
+        from tileops_vllm_nv.models import qwen27_overrides
 
         options["model_class_overrides"] = qwen27_overrides()
 
@@ -25,9 +25,9 @@ def main():
         model=args.model,
         dtype="bfloat16",
         language_model_only=True,
-        max_model_len=4224 if args.model_plugin else 1024,
+        max_model_len=4224,
         max_num_seqs=4,
-        max_num_batched_tokens=4096 if args.model_plugin else 1024,
+        max_num_batched_tokens=4096,
         gpu_memory_utilization=0.70,
         enable_prefix_caching=False,
         compilation_config={

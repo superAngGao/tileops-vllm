@@ -13,7 +13,7 @@ def flash_next_overrides() -> dict[str, str]:
         raise RuntimeError("Flash-Next integration requires vLLM 0.35.0")
     return {
         "Qwen4ExpForConditionalGeneration": (
-            "tileops_vllm.models.qwen3_8_flash_next.model:TileOpsFlashNextForConditionalGeneration"
+            "tileops_vllm_nv.models.qwen3_8_flash_next.model:TileOpsFlashNextForConditionalGeneration"
         )
     }
 
@@ -24,6 +24,6 @@ def qwen27_overrides() -> dict[str, str]:
         raise RuntimeError("Qwen3.8-27B integration requires vLLM 0.35.0")
     return {
         "Qwen3_5ForConditionalGeneration": (
-            "tileops_vllm.models.qwen3_8.model:TileOpsQwen27ForConditionalGeneration"
+            "tileops_vllm_nv.models.qwen3_8.model:TileOpsQwen27ForConditionalGeneration"
         )
     }

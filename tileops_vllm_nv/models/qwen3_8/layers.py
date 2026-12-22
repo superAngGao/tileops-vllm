@@ -7,6 +7,10 @@ from vllm.model_executor.layers.linear import UnquantizedLinearMethod
 from vllm.model_executor.models.qwen3_moe import Qwen3MoeMLP
 
 
+# Threshold for this NVIDIA path, measured in rows scheduled into one MLP call.
+MIN_FUSED_ROWS = 2048
+
+
 @cache
 def gate_up():
     from tileops.gemm import GEMMFwdOp
@@ -33,7 +37,7 @@ class TileQwen27MLP(Qwen3MoeMLP):
         if (
             not isinstance(x, torch.Tensor)
             or x.ndim != 2
-            or x.shape[0] < 2048
+            or x.shape[0] < MIN_FUSED_ROWS
             or x.shape[1] != 5120
             or not x.is_cuda
             or x.dtype != torch.bfloat16
