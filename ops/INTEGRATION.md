@@ -4,10 +4,11 @@
 
 ## 1. 接入目标与 vLLM 扩展入口
 
-1. **安装后自动注册。** 安装 vLLM、TileOPs 和适配包后，vLLM 启动时加载插件，无需设置 `TILEOPS=1`。分页注意力由用户显式选择后端。
-2. **兼容已有模型。** 保留原模型名、checkpoint 和调用方式。满足设备、精度和布局要求的计算使用 TileOPs，其余调用沿用原实现。
-3. **保留 vLLM 的资源管理。** 请求调度、KV Cache 和递推状态仍由 vLLM 管理，TileOPs 按引擎提供的映射读写。
-4. **允许后端选择融合策略。** 对可编译的局部子图可以使用 Fusion Pass，涉及执行顺序或跨层状态时可以定制模型前向。
+1. **以 PyTorch 自定义算子接入。** TileOPs 算子应支持 `torch.compile` 和 FX 子图匹配与替换。用于训练的可微算子还应通过 Autograd 支持反向传播。本次 vLLM 推理只需前向计算。
+2. **安装后自动注册。** 无需设置 `TILEOPS=1`。分页注意力后端由用户显式指定。
+3. **兼容已有模型。** 保留模型名、权重及调用方式。设备、精度或布局不兼容时回退。
+4. **保留 vLLM 的资源管理。** vLLM 管理请求调度、KV Cache 和递推状态，TileOPs 按引擎提供的映射读写。
+5. **由后端选择融合策略。** 局部融合可用 Fusion Pass，跨层协作可定制模型前向。
 
 <a id="libraries"></a>
 
@@ -23,7 +24,7 @@
 
 ### vLLM 如何调用仓外实现
 
-[General Plugin](https://docs.vllm.ai/en/v0.35.0/design/plugin_system/) 提供集中注册入口。vLLM 启动时从 `vllm.general_plugins` 发现适配包，在模型构造前调用 `tileops_vllm.register()`。各进程在此集中调用下列注册接口。
+[General Plugin](https://docs.vllm.ai/en/v0.35.0/design/plugin_system/) 提供集中注册入口。vLLM 通过 `vllm.general_plugins` 发现适配包，各进程在构造模型前调用 `tileops_vllm.register()`。
 
 **算子与层。** [CustomOp.register_oot](https://docs.vllm.ai/en/v0.35.0/design/custom_op/#register-a-new-customop-in-oot-device-plugins) 和 [PluggableLayer.register_oot](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/custom_op.py#L32-L100) 按原类名注册子类。模型照常构造原类，vLLM 在构造时返回仓外实例。前者按平台分派前向方法，后者允许定制层内方法或子模块。
 
@@ -31,7 +32,7 @@
 
 **专用内核与后端。** [register_linear_kernel](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/kernels/linear/__init__.py#L1438-L1494) 将实现加入对应平台的量化或混合精度候选表。[register_backend](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/registry.py#L360-L424) 登记注意力后端，Attention 层根据引擎选中的后端创建执行对象。
 
-**模型。** [ModelRegistry.register_model](https://docs.vllm.ai/en/v0.35.0/contributing/model/registration/#out-of-tree-models) 将架构名映射到模型类。选中该架构后，vLLM 构造插件提供的模型，由模型决定哪些组件复用原生调用、哪些计算直接交给 TileOPs。
+**模型。** [ModelRegistry.register_model](https://docs.vllm.ai/en/v0.35.0/contributing/model/registration/#out-of-tree-models) 将架构名映射到模型类。插件模型可复用原生组件，也可直接调用 TileOPs。
 
 <a id="design"></a>
 
