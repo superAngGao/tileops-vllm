@@ -2,7 +2,7 @@
 
 本文以 vLLM 0.35.0 和 tileops-vllm `ef4b53f` 为实现基线，讨论两个需要一起解决的问题。第一，怎样让已有模型在不改变权重、调度和缓存管理的前提下使用 TileOPs。第二，当一个融合内核把本应由下一层执行的计算提前做完时，怎样让两个调用方对同一份状态达成一致。
 
-本文建议以独立的 Python 包交付适配逻辑。对输入、输出和状态更新约定不变的计算，沿用 vLLM 的模型类，在原有调用位置替换实现。对改变这些约定的融合，由模型插件显式组织前向。Qwen3.8-27B 已有第一类实现。Qwen3.8-Flash-Next 用于说明第二类设计，尚无该模型在 vLLM 上的接入实测。下文把两者的证据分开陈述。
+通用适配通过独立 Python 包交付，计划迁入 TileOPs 主仓。各硬件后端维护 FX 图改写和模型级适配，其中 NVIDIA 后端由 TileOPs 主仓维护。本文保留早期算子级实验的环境和数据。当前实现与迁移计划见[技术路线](INTEGRATION.md#plan)，另附 [27B 双路径示例](https://github.com/superAngGao/tileops-vllm/tree/example/qwen3.8-27b)和 [Flash-Next 实测](FLASH_NEXT.md)。
 
 [使用约定](#requirements) · [扩展入口](#hooks) · [已有方案](#libraries) · [27B 实现](#general) · [分页 GQA](#attention-auto) · [模型融合](#model) · [实验与验收](#tests)
 
@@ -64,7 +64,9 @@ MoE 也有多条入口。[插件指南](https://github.com/vllm-project/vllm/blo
 
 [register_backend](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/attention/backends/registry.py#L360-L424) 解决从名称到实现类的映射。引擎如何挑选这个名称由另一段代码决定。相同接口还可用 `is_mamba=True` 访问独立的 Mamba 注册表。[Mamba 层](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/layers/mamba/abstract.py#L94-L108)按声明类型取得后端，但具体层仍可自行调用卷积与递推函数。扩展元数据处理不会自动改写这些函数。跨实例传输 KV 则属于 [KVConnectorFactory](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/distributed/kv_transfer/kv_connector/factory.py#L27-L60) 的职责，本地分页读取无需介入传输。
 
-### 2.5 编译期能改写哪些计算
+### 2.5 Fusion Pass 与后端策略
+
+在支持编译的模型中，后端可以将稳定的局部子图替换为 TileOPs 调用。PyTorch 注册使算子可出现在 FX 图中。后端负责定义匹配模式、适用条件和替换函数。vLLM 接收 Pass，按配置将其加入编译流程。具体见[FX 实验](#fx)和[仓库分工](INTEGRATION.md#plan)。
 
 [CompilationConfig.inductor_passes](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/compilation.py#L742-L747) 可以在编译过程中接入额外图变换。要融合两个相邻模块，目标 Pass 必须同时看到所需运算、输入以及输出的所有使用者。若上游把一段计算折叠为不透明算子，或在 Pass 执行前已切开计算图，源码里相邻的两行代码就可能无法匹配。验证图改写时要同时记录 Pass 是否运行、匹配了多少个位置、最终执行了哪个内核。Eager 不经过这一步。CUDA Graph 只会回放捕获的操作，回放成功本身不能证明某条编译规则生效。
 
@@ -221,11 +223,11 @@ compare(H_tile, H_ref)
 
 Flash-Next 的稀疏注意力 QSA 还揭示了另一种限制。[模型专用路径](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen4_exp/nvidia/qsa.py#L1001-L1056)在准备阶段就可能按槽映射写入 KV，而候选 TileOPs 算子也会更新每请求缓存。27B 的分页读取后端无法覆盖这个调用点。只有查明写入实际发生在哪个分支、哪个实现持有写入责任，并验证稀疏索引与页表兼容后，才有条件替换。当前计划保留原生 QSA。
 
-### 5.3 为什么用模型注册组织执行顺序
+### 5.3 何时由模型组织执行顺序
 
-首轮拟通过通用插件以独立的实验架构名注册模型实现。保留原模型做对照，复用已有模块、加载器和缓存管理，只在改变执行顺序的层和消费返回值的位置定制前向。普通预填充、混批与推测解码沿用原生实现。实验架构需要单独选择，是否让原架构名默认启用这条路径，应在兼容性和性能通过验证后决定。模型专属适配需要持续核对构造参数、权重键名和层间返回值，这些维护成本应当纳入版本升级测试。
+[27B 的 NVIDIA 模型](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/qwen3_5/__init__.py#L3-L25)默认走 Eager 和可分段 CUDA Graph。该路径没有可供 Inductor Pass 改写的 MLP 子图。Flash-Next 的普通层、PLE 层和末层消费残差的顺序也有差异。两种情况都适合在模型前向中明确融合位置。
 
-采用 Torch 图改写也能实现某些融合，但跨层残差的匹配规则必须知道当前层输出被谁使用。普通层、带 PLE 的层和末层的消费者并不相同。模型换用量化投影或上游调整图切分后，原有模式可能一次都匹配不到，推理却仍然产生正确结果。若测试只检查生成文本，这次性能退化就不会被发现。对于这类模型专属变化，在前向中显式表达分支便于检查状态顺序，也能覆盖 Eager。不同模型继续复用底层算子。只有输入输出完整、多个模型共享且可在实际编译图中稳定识别的局部模式，才值得单独评估额外的 Fusion Pass。
+当前实验保留 checkpoint 的架构名，通过 `model_class_overrides` 指定模型子类。原生对照单独启动。子类沿用原加载器和缓存管理，仅在需要的组件内改变计算。对于可编译的模型，后端仍可用 Fusion Pass 处理局部计算。两种方式可共用 TileOPs 算子。
 
 <a id="tests"></a>
 
@@ -324,3 +326,39 @@ assert [view[i] for i in shifted if i >= 0] == [5, 2]
 | 解码卷积 D02 · [`decode` 与 `conv`](../tileops_vllm/adapters/gdn.py) | 在上述递推之前调用 `CausalConv1dUpdateFwdOp(round_products=True)`，原地更新带间距的历史槽，返回的激活用于递推 | `conv` 不能单开。仅覆盖 BF16、宽度 4、无偏置、SiLU 和匹配的状态步长。卷积条件不匹配时可用原生卷积接 TileOPs 递推。预填充卷积仍由 vLLM 执行 |
 
 完整走查见 [Qwen3.8-27B 走查表](QWEN_REVIEW.md)，融合约束见 [Flash-Next 专项分析](FLASH_NEXT.md)。
+
+<a id="fx"></a>
+
+## 附录　FX 图替换实验
+
+### 谁决定融合
+
+[PyTorch 注册](https://github.com/tile-ai/TileOPs/blob/af38f89fd1485823a3ed8a82982faea91ac47c92/docs/design/ops-design.md#compile-dispatch-boundary)让编译器能在 FX 图中表示 TileOPs 调用。vLLM 的 OOT 注册负责把已有组件的调用转给适配器。二者都不会自动生成融合规则。
+
+后端可通过 [inductor_passes](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/compilation.py#L742-L747) 向 [vLLM 编译流程](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/compilation/backends.py#L940-L958) 提交 Pass。例如，在同一张图中匹配投影、拆分、SiLU 和乘法，检查权重顺序、精度和中间结果的其他使用者，再用下面的函数生成替换子图。
+
+```python
+from tileops.gemm import GEMMFwdOp
+
+gate_up = GEMMFwdOp(trans_b=True, activation="silu_and_mul")
+
+def replacement(x, weight):
+    return gate_up(x, weight)
+```
+
+### FX 实验验证了什么
+
+在 TileOPs `af38f89fd` 和 PyTorch 2.14 上，用 [make_fx](https://docs.pytorch.org/docs/main/generated/torch.fx.experimental.proxy_tensor.make_fx.html) 追踪上述函数，再用 [replace_pattern](https://docs.pytorch.org/docs/main/fx.html#subgraph-rewriting-with-replace-pattern) 改写最小子图。输入为 BF16，权重形状为 [34816, 5120]。下表记录 Fake Tensor 和 Meta Tensor 的结果。
+
+| 检查项 | 观测结果 |
+|---|---|
+| 子图替换 | 输入 2048、4096 行时各命中一次，均得到单个 TileOPs 节点，输出宽度为 17408。 |
+| 维度与布局 | 从 `node.meta["val"]` 可读形状、步长和类型。符号追踪保留输出宽度 N // 2。 |
+| 算子语义 | 普通与融合 GEMM 的目标都为 `tileops.gemm_fwd.default`，只看名称无法判断激活配置。 |
+| 实例生命周期 | 释放最后一个强引用后，执行图会报错。持有 Op 实例可保持调用有效。 |
+
+动态行数 M 在编译时可能未知。如果无法证明 M ≥ 2048，后端可以保留原图，或让替换算子在运行时选择路径。以上实验仅验证图结构与元数据，尚未验证 vLLM 中的 Pass 命中、GPU 数值或性能。
+
+### 接口建议
+
+[TileOPs 编译边界](https://github.com/tile-ai/TileOPs/blob/af38f89fd1485823a3ed8a82982faea91ac47c92/src/tileops/_ops/compile_boundary.py#L48-L91)以弱引用保存 Op 实例。按公开 Op 追踪替换函数时，调用方应当在图的有效期内保留实例。查询已有节点时，仅看目标名称无法区分普通 GEMM 和融合 GEMM。建议主仓提供只读的节点识别和算子配置查询接口，由各后端据此决定是否改写子图。该接口尚未实现。维度、步长和类型可直接读取 FX 元数据。元数据缺失时，实验中用 `FakeTensorProp` 成功恢复了输出形状。
